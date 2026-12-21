@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.0] - 2026-12-18
 
-First release as an installable package on PyPI (`pip install pool-manager`).
+First release as an installable package on PyPI (`pip install llm-pool-manager`).
 
 ### Added
 

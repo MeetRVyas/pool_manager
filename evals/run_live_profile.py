@@ -77,7 +77,7 @@ def source_metadata():
     ]
     hashes = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     versions = {}
-    for name in ("pool-manager", "langchain-core", "langchain-google-genai", "google-genai", "langchain-openai",
+    for name in ("llm-pool-manager", "langchain-core", "langchain-google-genai", "google-genai", "langchain-openai",
                  "python-dotenv", "pyyaml", "httpx", "httpcore", "httpx2", "truststore"):
         try:
             versions[name] = importlib.metadata.version(name)

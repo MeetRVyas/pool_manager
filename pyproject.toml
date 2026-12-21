@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pool-manager"
+name = "llm-pool-manager"
 version = "1.0.0"
 description = "Rate-limit-aware failover pool of LLM endpoints (models x API keys) exposed as a single LangChain chat model."
 readme = "README.md"

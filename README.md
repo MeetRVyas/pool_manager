@@ -1,9 +1,9 @@
 # LLM Pool Manager
 
-[![PyPI](https://img.shields.io/pypi/v/pool-manager.svg)](https://pypi.org/project/pool-manager/)
-[![Python versions](https://img.shields.io/pypi/pyversions/pool-manager.svg)](https://pypi.org/project/pool-manager/)
+[![PyPI](https://img.shields.io/pypi/v/llm-pool-manager.svg)](https://pypi.org/project/llm-pool-manager/)
+[![Python versions](https://img.shields.io/pypi/pyversions/llm-pool-manager.svg)](https://pypi.org/project/llm-pool-manager/)
 [![CI](https://github.com/MeetRVyas/pool_manager/actions/workflows/ci.yml/badge.svg)](https://github.com/MeetRVyas/pool_manager/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/pypi/l/pool-manager.svg)](https://github.com/MeetRVyas/pool_manager/blob/main/LICENSE)
+[![License: MIT](https://img.shields.io/pypi/l/llm-pool-manager.svg)](https://github.com/MeetRVyas/pool_manager/blob/main/LICENSE)
 
 ### Hit a rate limit? Stop swapping API keys by hand.
 
@@ -29,7 +29,7 @@ This is the LLM layer for your project. It does not include web scrapers or acqu
 Requires Python 3.11 or newer.
 
 ```shell
-pip install pool-manager
+pip install llm-pool-manager
 ```
 
 **1. Put your keys in the environment** (for example in a `.env` file loaded with [python-dotenv](https://pypi.org/project/python-dotenv/), which is optional and not installed with this package).

@@ -73,6 +73,6 @@ Uploaded versions can never be replaced on PyPI. If something is wrong, yank the
 
 ### One-time setup
 
-1. On PyPI, add a *pending publisher* (Account settings → Publishing) for project `pool-manager`: owner `MeetRVyas`, repository `pool_manager`, workflow `release.yml`, environment `pypi`. Repeat on TestPyPI with environment `testpypi` if you want dry runs.
+1. On PyPI, add a *pending publisher* (Account settings → Publishing) for project `llm-pool-manager`: owner `MeetRVyas`, repository `pool_manager`, workflow `release.yml`, environment `pypi`. Repeat on TestPyPI with environment `testpypi` if you want dry runs.
 2. In the GitHub repository settings, create the environments `pypi` and `testpypi`. For `pypi`, add yourself as a required reviewer so every upload needs a manual approval.
 3. Protect `main` and require the `CI success` check.

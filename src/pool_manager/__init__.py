@@ -24,7 +24,7 @@ from importlib.metadata import version as _dist_version
 from typing import TYPE_CHECKING, Any
 
 try:
-    __version__: str = _dist_version("pool-manager")
+    __version__: str = _dist_version("llm-pool-manager")
 except PackageNotFoundError:  # pragma: no cover - running from an uninstalled source tree
     __version__ = "0.0.0+unknown"
 

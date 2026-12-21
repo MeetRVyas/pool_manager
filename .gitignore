@@ -39,3 +39,5 @@ output/
 !/docs/final_metrics.md
 /scripts/build_claude_handoff.py
 *.bundle
+
+.pypirc

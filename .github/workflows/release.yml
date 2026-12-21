@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: testpypi
-      url: https://test.pypi.org/project/pool-manager/
+      url: https://test.pypi.org/project/llm-pool-manager/
     permissions:
       id-token: write # Trusted Publishing (OIDC)
     steps:
@@ -86,7 +86,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: pypi
-      url: https://pypi.org/project/pool-manager/
+      url: https://pypi.org/project/llm-pool-manager/
     permissions:
       id-token: write # Trusted Publishing (OIDC)
     steps:

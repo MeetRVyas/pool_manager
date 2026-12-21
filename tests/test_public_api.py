@@ -57,7 +57,7 @@ def test_importing_the_package_does_not_load_provider_sdks():
 
 
 def test_version_matches_installed_metadata():
-    assert pool_manager.__version__ == metadata.version("pool-manager")
+    assert pool_manager.__version__ == metadata.version("llm-pool-manager")
 
 
 def test_version_matches_pyproject():
