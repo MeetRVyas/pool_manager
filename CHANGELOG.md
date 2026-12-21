@@ -39,9 +39,6 @@ First release as an installable package on PyPI (`pip install llm-pool-manager`)
 - The offline evaluation harness (`evals/`) stays in the repository and in the source
   distribution but is not installed with the wheel.
 
-[Unreleased]: https://github.com/MeetRVyas/pool_manager/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/MeetRVyas/pool_manager/releases/tag/v1.0.0
-
 ## [Unreleased]
 
 ## [1.0.1] - 2026-12-22
@@ -51,3 +48,7 @@ First release as an installable package on PyPI (`pip install llm-pool-manager`)
 - Made asynchronous evaluation timing robust across platforms by using deadline-based waits instead of relying on the precision of short `asyncio.sleep()` calls.
 - Fixed early dispatch of simulated requests when event-loop timers fire before their scheduled arrival deadlines.
 - Fixed mocked HTTP response delays in the asynchronous concurrency audit to respect their configured minimum duration.
+
+[Unreleased]: https://github.com/MeetRVyas/pool_manager/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/MeetRVyas/pool_manager/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/MeetRVyas/pool_manager/releases/tag/v1.0.0
