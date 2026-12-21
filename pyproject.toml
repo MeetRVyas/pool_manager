@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "llm-pool-manager"
-version = "1.0.1"
+version = "1.0.2"
 description = "Rate-limit-aware failover pool of LLM endpoints (models x API keys) exposed as a single LangChain chat model."
 readme = "README.md"
 requires-python = ">=3.11"
