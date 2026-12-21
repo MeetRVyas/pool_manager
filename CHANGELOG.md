@@ -49,6 +49,16 @@ First release as an installable package on PyPI (`pip install llm-pool-manager`)
 - Fixed early dispatch of simulated requests when event-loop timers fire before their scheduled arrival deadlines.
 - Fixed mocked HTTP response delays in the asynchronous concurrency audit to respect their configured minimum duration.
 
-[Unreleased]: https://github.com/MeetRVyas/pool_manager/compare/v1.0.1...HEAD
+## [Unreleased]
+
+## [1.0.2] - 2026-12-22
+
+### Packaging
+
+- Rebuilt and republished the package with fresh distribution artifacts.
+- No changes to the public API or library runtime behavior compared with 1.0.1.
+
+[Unreleased]: https://github.com/MeetRVyas/pool_manager/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/MeetRVyas/pool_manager/compare/v1.0.0...v1.0.2
 [1.0.1]: https://github.com/MeetRVyas/pool_manager/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/MeetRVyas/pool_manager/releases/tag/v1.0.0
