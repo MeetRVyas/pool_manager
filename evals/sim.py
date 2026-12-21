@@ -11,6 +11,7 @@ from evals.impls import build
 from evals.metrics import CallResult, summarize
 from evals.provider import CALL, CallCtx, World
 from evals.scenarios import Scenario
+from evals.timing import wait_until
 from pool_manager.errors import Kind, classify
 
 
@@ -41,7 +42,7 @@ async def _drive(call, arrivals: list[float]) -> list[CallResult]:
     results: list[CallResult] = []
 
     async def one(i: int, t_arrival: float) -> None:
-        await asyncio.sleep(max(0.0, t_arrival - loop.time()))
+        await wait_until(t_arrival)
         ctx = CallCtx()
         CALL.set(ctx)               # each task owns its context copy: provider events are attributed to this call
         started = loop.time()

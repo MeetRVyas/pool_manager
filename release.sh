@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Production release trigger for pool_manager.
-# Run this only after ./flow.sh has completed successfully, including its TestPyPI tests.
+# Run this only after ./test.sh has completed successfully, including its TestPyPI tests.
 # It validates the committed release state, creates an annotated version tag, and pushes it.
 # GitHub Actions then builds, tests, publishes to PyPI using Trusted Publishing, and creates
 # the GitHub Release. This script does not build or upload distributions itself.
@@ -20,7 +20,7 @@ usage() {
     cat <<'USAGE'
 Usage: ./release.sh [options]
 
-Run after ./flow.sh has passed, including the TestPyPI upload and remote-wheel tests.
+Run after ./test.sh has passed, including the TestPyPI upload and remote-wheel tests.
 
 The script:
   1. Reads the distribution name and version from pyproject.toml.
@@ -42,7 +42,7 @@ Requirements:
   - Run from the repository (or keep this script in its root).
   - Git remote named 'origin', with branch 'main'.
   - GitHub CLI (gh), authenticated with access to this repository.
-  - A successful ./flow.sh run for this exact committed release state.
+  - A successful ./test.sh run for this exact committed release state.
 USAGE
 }
 
@@ -197,7 +197,7 @@ fi
 
 if [[ "$ASSUME_YES" != true ]]; then
     [[ -t 0 ]] || die "Non-interactive run: pass --yes to confirm the production release."
-    printf '\nHave you run ./flow.sh successfully, including the TestPyPI upload and remote-wheel tests? [y/N] '
+    printf '\nHave you run ./test.sh successfully, including the TestPyPI upload and remote-wheel tests? [y/N] '
     read -r flow_answer
     [[ "$flow_answer" =~ ^[Yy]([Ee][Ss])?$ ]] \
         || die "Confirmation not given. No release tag was created."

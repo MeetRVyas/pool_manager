@@ -11,6 +11,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from evals.audit_wrapper_overhead import BODY, MODEL, PROMPT
 from evals.metrics import percentile
+from evals.timing import wait_until
 from pool_manager.endpoint_state import EndpointState
 from pool_manager.llm import MultiProviderChatLLM
 from pool_manager.scheduler import LLMScheduler
@@ -32,7 +33,9 @@ async def audit(concurrencies=(1, 8, 32), rounds=3, delay_s=0.1):
         peak = max(peak, active)
         requests += 1
         try:
-            await asyncio.sleep(delay_s)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + delay_s
+            await wait_until(deadline)
             return httpx.Response(200, json=BODY)
         finally:
             active -= 1

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Full local validation + TestPyPI release flow for pool-manager.
 # Run after: conda activate pool_manager
-# Usage: ./flow.sh [--no-upload] [--yes] [--keep-temp]
+# Usage: ./test.sh [--no-upload] [--yes] [--keep-temp]
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -15,7 +15,7 @@ KEEP_TEMP=false
 
 usage() {
     cat <<'EOF'
-Usage: ./flow.sh [options]
+Usage: ./test.sh [options]
 
 Runs the complete package pipeline in the currently activated Conda environment:
   1. Install/update the project and its dev dependency group with uv.
@@ -43,7 +43,7 @@ die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 on_error() {
     local status=$?
-    printf '\n\033[1;31mFAILED at flow.sh:%s (exit %s). Stopping; later stages were not run.\033[0m\n' "$1" "$status" >&2
+    printf '\n\033[1;31mFAILED at test.sh:%s (exit %s). Stopping; later stages were not run.\033[0m\n' "$1" "$status" >&2
     exit "$status"
 }
 trap 'on_error "$LINENO"' ERR
