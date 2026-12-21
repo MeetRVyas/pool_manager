@@ -12,7 +12,7 @@ body:
     attributes:
       label: llm-pool-manager version
       description: "Output of `python -c \"import pool_manager; print(pool_manager.__version__)\"`"
-      placeholder: "1.0.0"
+      placeholder: "1.0.1"
     validations:
       required: true
   - type: input
