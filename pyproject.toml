@@ -1,0 +1,185 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pool-manager"
+version = "1.0.0"
+description = "Rate-limit-aware failover pool of LLM endpoints (models x API keys) exposed as a single LangChain chat model."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Meet Vyas" }]
+keywords = [
+    "llm",
+    "langchain",
+    "rate-limit",
+    "failover",
+    "load-balancing",
+    "api-keys",
+    "gemini",
+    "openai",
+    "quota",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+# Floors only: LangChain moves quickly and a hard ceiling would stop users from
+# resolving future releases. CI tests both the floors and the latest versions.
+# langchain-google-genai 4.4 is the first release the whole test suite passes against
+# (3.x wraps a different Google SDK; 4.0-4.3 lack hooks the audit tooling relies on).
+dependencies = [
+    "langchain-core>=1.0",
+    "langchain-google-genai>=4.4",
+    "langchain-openai>=1.0",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    # Needed for the 'midnight_pt' daily reset on platforms without a system tz database.
+    "tzdata>=2023.3",
+]
+
+[project.urls]
+Homepage = "https://github.com/MeetRVyas/pool_manager"
+Documentation = "https://github.com/MeetRVyas/pool_manager#readme"
+Source = "https://github.com/MeetRVyas/pool_manager"
+Issues = "https://github.com/MeetRVyas/pool_manager/issues"
+Changelog = "https://github.com/MeetRVyas/pool_manager/blob/main/CHANGELOG.md"
+
+# dev dependencies
+# PEP 735 dependency groups: `uv sync` installs `dev` by default;
+# with pip >= 25.1 use `pip install -e . --group dev`.
+[dependency-groups]
+test = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "pytest-timeout>=2.3",
+    # Used by the offline eval harness and its tests, not by the package itself.
+    "httpx>=0.27",
+    "python-dotenv>=1.0",
+]
+lint = [
+    "ruff>=0.17,<0.18",
+    "mypy>=1.13",
+    "types-PyYAML",
+]
+build = [
+    "build>=1.2",
+    "twine>=5.1",
+    "check-wheel-contents>=0.6",
+]
+dev = [
+    { include-group = "test" },
+    { include-group = "lint" },
+    { include-group = "build" },
+    "pre-commit>=4.0",
+]
+
+# hatchling
+[tool.hatch.build.targets.wheel]
+# The wheel ships the library only: no evals, tests, configs or docs.
+packages = ["src/pool_manager"]
+
+[tool.hatch.build.targets.sdist]
+# The sdist is the full, reproducible source archive: enough to run the test suite
+# (which exercises the offline eval harness) without cloning the repository.
+include = [
+    "/src",
+    "/tests",
+    "/evals",
+    "/configs",
+    "/docs",
+    "/scripts",
+    "/CHANGELOG.md",
+    "/CONTRIBUTING.md",
+    "/SECURITY.md",
+    "/LICENSE",
+    "/README.md",
+]
+
+# pytest
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+# Repo root on sys.path so the tests can import the (unpackaged) `evals` harness.
+pythonpath = ["."]
+addopts = ["-ra", "--strict-config", "--strict-markers"]
+# Hung threads/event loops would otherwise stall CI until the job-level timeout.
+timeout = 120
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::UserWarning",
+]
+
+# coverage
+[tool.coverage.run]
+source = ["pool_manager"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+# Measured: 94%. The gate catches real regressions without flaking on platform differences.
+fail_under = 90
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@overload",
+]
+
+# ruff
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+# Frozen baseline implementation kept verbatim for comparisons.
+extend-exclude = ["evals/baselines"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "SIM",  # flake8-simplify
+    "PT",   # flake8-pytest-style
+    "RUF",  # ruff-specific
+    "ASYNC",
+    "PERF",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Research harness, not shipped: keep correctness checks, relax style.
+"evals/**" = ["E501", "E701", "E702", "E731", "SIM", "PERF", "RUF", "B", "UP", "C4", "PT"]
+"tests/**" = ["E501", "PT006", "PT011", "PT018", "SIM117", "B017", "RUF012", "RUF043"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pool_manager", "evals", "tests"]
+
+[tool.ruff.format]
+# The evals harness is dense research code; it is linted but not reformatted.
+# Markdown is prose: ruff must not rewrite code blocks inside the docs.
+exclude = ["evals/**", "*.md"]
+
+# mypy
+[tool.mypy]
+python_version = "3.11"
+files = ["src/pool_manager"]
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]

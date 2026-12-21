@@ -19,12 +19,14 @@ Outcome (`Kind`):
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC
 from enum import Enum
-from typing import Any, Iterator, Optional
+from typing import Any
 
 
-class Kind(str, Enum):
+class Kind(str, Enum):  # noqa: UP042 - not StrEnum: it would change str()/format() output
     RATE_LIMIT = "rate_limit"
     QUOTA = "quota"
     TRANSIENT = "transient"
@@ -35,8 +37,8 @@ class Kind(str, Enum):
 @dataclass(frozen=True)
 class Classified:
     kind: Kind
-    status: Optional[int] = None
-    retry_after: Optional[float] = None  # seconds, if the server told us
+    status: int | None = None
+    retry_after: float | None = None  # seconds, if the server told us
     detail: str = ""
 
     @property
@@ -74,12 +76,29 @@ except Exception:  # pragma: no cover
 # Matched by class name anywhere in the MRO so we don't need httpx/requests/aiohttp imports.
 _TRANSIENT_TYPE_NAMES = frozenset(
     {
-        "TimeoutError", "Timeout", "TimeoutException", "ConnectTimeout", "ReadTimeout",
-        "WriteTimeout", "PoolTimeout", "APITimeoutError", "DeadlineExceeded",
-        "ConnectionError", "ConnectError", "APIConnectionError", "ReadError", "WriteError",
-        "RemoteProtocolError", "ProtocolError", "NetworkError", "TransportError",
-        "ServerDisconnectedError", "ClientConnectionError", "ChunkedEncodingError",
-        "SSLError", "IncompleteRead",
+        "TimeoutError",
+        "Timeout",
+        "TimeoutException",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "APITimeoutError",
+        "DeadlineExceeded",
+        "ConnectionError",
+        "ConnectError",
+        "APIConnectionError",
+        "ReadError",
+        "WriteError",
+        "RemoteProtocolError",
+        "ProtocolError",
+        "NetworkError",
+        "TransportError",
+        "ServerDisconnectedError",
+        "ClientConnectionError",
+        "ChunkedEncodingError",
+        "SSLError",
+        "IncompleteRead",
     }
 )
 
@@ -105,7 +124,7 @@ _RETRY_TEXT_RES = (
 )
 
 
-def parse_duration(text: str) -> Optional[float]:
+def parse_duration(text: str) -> float | None:
     """'34.07s' -> 34.07, '6m0s' -> 360, '20ms' -> 0.02, '1h2m' -> 3720. None if unparsable."""
     tokens = _DURATION_TOKEN_RE.findall(text or "")
     if not tokens:
@@ -115,7 +134,7 @@ def parse_duration(text: str) -> Optional[float]:
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
     seen: set[int] = set()
-    stack = [exc]
+    stack: list[BaseException | None] = [exc]
     while stack and len(seen) < _MAX_CHAIN:
         cur = stack.pop(0)
         if cur is None or id(cur) in seen:
@@ -125,7 +144,7 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
         stack.extend([cur.__cause__, cur.__context__])
 
 
-def _status_of(exc: BaseException) -> Optional[int]:
+def _status_of(exc: BaseException) -> int | None:
     for attr in ("status_code", "http_status", "code", "status"):
         value = getattr(exc, attr, None)
         if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
@@ -145,7 +164,7 @@ def _headers_of(exc: BaseException) -> Any:
     return getattr(response, "headers", None)
 
 
-def _retry_after_from_headers(headers: Any) -> Optional[float]:
+def _retry_after_from_headers(headers: Any) -> float | None:
     if not headers:
         return None
     try:
@@ -163,18 +182,18 @@ def _retry_after_from_headers(headers: Any) -> Optional[float]:
     except (TypeError, ValueError):
         pass
     try:  # HTTP-date form
+        from datetime import datetime
         from email.utils import parsedate_to_datetime
-        from datetime import datetime, timezone
 
         when = parsedate_to_datetime(str(value))
         if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+            when = when.replace(tzinfo=UTC)
+        return max(0.0, (when - datetime.now(UTC)).total_seconds())
     except Exception:
         return None
 
 
-def _retry_after(chain: list[BaseException], text: str) -> Optional[float]:
+def _retry_after(chain: list[BaseException], text: str) -> float | None:
     for exc in chain:
         hint = _retry_after_from_headers(_headers_of(exc))
         if hint is not None:

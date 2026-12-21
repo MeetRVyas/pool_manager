@@ -3,21 +3,23 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Optional, Type, TypeVar, Union
+from typing import Any, TypeVar, Union, cast
 
 import yaml
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from pool_manager.benchmark import CallRecord, get_tracker
-from pool_manager.deadline import CallerDeadlineExceeded, run_async, run_sync, validate_timeout
+from pool_manager.deadline import CallerDeadlineExceeded, Deadline, run_async, run_sync, validate_timeout
 from pool_manager.endpoint_state import CooldownPolicy, EndpointState
 from pool_manager.errors import Classified, Kind, classify
 from pool_manager.limits import LimitsCatalogue, resolve_limits
@@ -47,7 +49,7 @@ DEFAULT_MAX_ATTEMPTS = 6
 
 
 # ============================================================================ build
-def _load_catalogue(limits_path: Union[str, Path, None, LimitsCatalogue]) -> Optional[LimitsCatalogue]:
+def _load_catalogue(limits_path: str | Path | LimitsCatalogue | None) -> LimitsCatalogue | None:
     if isinstance(limits_path, LimitsCatalogue):
         return limits_path
     if limits_path is None:  # explicitly disabled
@@ -65,7 +67,7 @@ def _load_catalogue(limits_path: Union[str, Path, None, LimitsCatalogue]) -> Opt
     return LimitsCatalogue.from_file(limits_path)  # explicit path: must exist
 
 
-def _as_list(value: Any, provider: str, field: str) -> list:
+def _as_list(value: Any, provider: str, field: str) -> list[Any]:
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, (list, tuple)) or not value:
@@ -74,13 +76,13 @@ def _as_list(value: Any, provider: str, field: str) -> list:
 
 
 def build_endpoints(
-    config: Union[str, Path],
+    config: str | Path,
     temperature: float = 0.0,
     *,
-    limits_path: Union[str, Path, None, LimitsCatalogue] = "auto",
+    limits_path: str | Path | LimitsCatalogue | None = "auto",
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
     safety_margin: float = 0.0,
-    cooldowns: Optional[CooldownPolicy] = None,
+    cooldowns: CooldownPolicy | None = None,
 ) -> list[EndpointState]:
     """
     One endpoint per (provider, model, API key). `config` is a YAML file, per provider:
@@ -98,7 +100,7 @@ def build_endpoints(
     Endpoints are ordered by preference: the order of providers/models in the file, so
     `models: [primary, fallback]` means "use primary while it has headroom".
     """
-    with open(config) as f:
+    with open(config, encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     if not isinstance(cfg, dict) or not cfg:
         raise ValueError(f"{config}: expected a mapping of provider -> settings")
@@ -127,7 +129,9 @@ def build_endpoints(
             if api_key in seen:
                 logger.warning(
                     "llm_config['%s']: env vars %s and %s hold the same API key; using it once.",
-                    provider, seen[api_key], key_name,
+                    provider,
+                    seen[api_key],
+                    key_name,
                 )
                 continue
             seen[api_key] = key_name
@@ -136,7 +140,7 @@ def build_endpoints(
         for model in models:
             limits = resolve_limits(provider, model, catalogue, params).with_margin(safety_margin)
             for key_name, api_key in resolved:
-                client_kwargs: Dict[str, Any] = {
+                client_kwargs: dict[str, Any] = {
                     "model": model,
                     "api_key": api_key,
                     # The pool does the retrying/failover. The SDKs' own retry loops (Gemini
@@ -177,40 +181,43 @@ def describe_endpoints(endpoints: list[EndpointState]) -> str:
     """Human-readable table: which limits each endpoint was given and where they came from."""
     lines = [f"{'#':>2}  {'endpoint':<46} limits  (source)"]
     for ep in endpoints:
-        lim = " ".join(
-            part
-            for part in (
-                f"rpm={ep.rpm_limit}" if ep.rpm_limit else "",
-                f"tpm={ep.tpm_limit}" if ep.tpm_limit else "",
-                f"rpd={ep.rpd_limit}({ep.daily_reset})" if ep.rpd_limit else "",
+        lim = (
+            " ".join(
+                part
+                for part in (
+                    f"rpm={ep.rpm_limit}" if ep.rpm_limit else "",
+                    f"tpm={ep.tpm_limit}" if ep.tpm_limit else "",
+                    f"rpd={ep.rpd_limit}({ep.daily_reset})" if ep.rpd_limit else "",
+                )
+                if part
             )
-            if part
-        ) or "none -> reactive only"
+            or "none -> reactive only"
+        )
         lines.append(f"{ep.priority:>2}  {ep.id:<46} {lim}  ({ep.limits_source})")
     return "\n".join(lines)
 
 
 # ======================================================================== failover
-def _phase_from_config(config: Optional[RunnableConfig]) -> str:
-    return ((config or {}).get("metadata") or {}).get("phase", "unknown")
+def _phase_from_config(config: RunnableConfig | None) -> str:
+    return cast(str, ((config or {}).get("metadata") or {}).get("phase", "unknown"))
 
 
 def _phase_from_run_manager(run_manager: Any) -> str:
-    return (getattr(run_manager, "metadata", None) or {}).get("phase", "unknown")
+    return cast(str, (getattr(run_manager, "metadata", None) or {}).get("phase", "unknown"))
 
 
-def _usage_of_message(message: Any) -> dict:
+def _usage_of_message(message: Any) -> dict[str, Any]:
     return getattr(message, "usage_metadata", None) or {}
 
 
-def _usage_of_structured(result: Any) -> dict:
+def _usage_of_structured(result: Any) -> dict[str, Any]:
     # include_raw=True results look like {"raw": AIMessage, "parsed": ..., "parsing_error": ...}
     if isinstance(result, dict):
         return getattr(result.get("raw"), "usage_metadata", None) or {}
     return {}
 
 
-def _record_success(ep: EndpointState, phase: str, latency_s: float, usage: dict, now: float) -> None:
+def _record_success(ep: EndpointState, phase: str, latency_s: float, usage: dict[str, Any], now: float) -> None:
     input_tokens = usage.get("input_tokens")
     output_tokens = usage.get("output_tokens")
     total = usage.get("total_tokens") or ((input_tokens or 0) + (output_tokens or 0))
@@ -252,9 +259,21 @@ def _failed(tried: list[str], max_attempts: int) -> AllAttemptsFailed:
     return AllAttemptsFailed(f"All {max_attempts} attempts failed -> " + "; ".join(tried))
 
 
-def run_with_failover_sync(scheduler, call, *, max_attempts, phase, usage_of, caller_timeout=None):
-    return run_sync(lambda deadline: _run_with_failover_sync(
-        scheduler, call, max_attempts=max_attempts, phase=phase, usage_of=usage_of, deadline=deadline), caller_timeout)
+def run_with_failover_sync(
+    scheduler: LLMScheduler,
+    call: Callable[[EndpointState], T],
+    *,
+    max_attempts: int,
+    phase: str,
+    usage_of: Callable[[Any], dict[str, Any]],
+    caller_timeout: float | None = None,
+) -> T:
+    return run_sync(
+        lambda deadline: _run_with_failover_sync(
+            scheduler, call, max_attempts=max_attempts, phase=phase, usage_of=usage_of, deadline=deadline
+        ),
+        caller_timeout,
+    )
 
 
 def _run_with_failover_sync(
@@ -263,8 +282,8 @@ def _run_with_failover_sync(
     *,
     max_attempts: int,
     phase: str,
-    usage_of: Callable[[Any], dict],
-    deadline=None,
+    usage_of: Callable[[Any], dict[str, Any]],
+    deadline: Deadline | None = None,
 ) -> T:
     """
     Run `call(endpoint)`; on a retryable failure (429, quota, 5xx, timeout, dead key) mark
@@ -272,7 +291,7 @@ def _run_with_failover_sync(
     are raised untouched. Bounded by `max_attempts` and by the scheduler's wait budget.
     """
     max_attempts = max(1, max_attempts)
-    last_exc: Optional[BaseException] = None
+    last_exc: BaseException | None = None
     tried: list[str] = []
     attempted: set[str] = set()
     waited_total = 0.0
@@ -283,7 +302,8 @@ def _run_with_failover_sync(
             remaining = min(remaining, deadline.remaining())
         try:
             ep, waited = scheduler.acquire_sync(
-                remaining, attempted=attempted,
+                remaining,
+                attempted=attempted,
             )
         except AllEndpointsExhausted as exc:
             if deadline is not None:
@@ -318,9 +338,21 @@ def _run_with_failover_sync(
     raise _failed(tried, max_attempts) from last_exc
 
 
-async def run_with_failover_async(scheduler, call, *, max_attempts, phase, usage_of, caller_timeout=None):
-    return await run_async(lambda deadline: _run_with_failover_async(
-        scheduler, call, max_attempts=max_attempts, phase=phase, usage_of=usage_of, deadline=deadline), caller_timeout)
+async def run_with_failover_async(
+    scheduler: LLMScheduler,
+    call: Callable[[EndpointState], Awaitable[T]],
+    *,
+    max_attempts: int,
+    phase: str,
+    usage_of: Callable[[Any], dict[str, Any]],
+    caller_timeout: float | None = None,
+) -> T:
+    return await run_async(
+        lambda deadline: _run_with_failover_async(
+            scheduler, call, max_attempts=max_attempts, phase=phase, usage_of=usage_of, deadline=deadline
+        ),
+        caller_timeout,
+    )
 
 
 async def _run_with_failover_async(
@@ -329,12 +361,12 @@ async def _run_with_failover_async(
     *,
     max_attempts: int,
     phase: str,
-    usage_of: Callable[[Any], dict],
-    deadline=None,
+    usage_of: Callable[[Any], dict[str, Any]],
+    deadline: Deadline | None = None,
 ) -> T:
     """Async twin of run_with_failover_sync."""
     max_attempts = max(1, max_attempts)
-    last_exc: Optional[BaseException] = None
+    last_exc: BaseException | None = None
     tried: list[str] = []
     attempted: set[str] = set()
     waited_total = 0.0
@@ -345,7 +377,8 @@ async def _run_with_failover_async(
             remaining = min(remaining, deadline.remaining())
         try:
             ep, waited = await scheduler.acquire(
-                remaining, attempted=attempted,
+                remaining,
+                attempted=attempted,
             )
         except AllEndpointsExhausted as exc:
             if deadline is not None:
@@ -380,7 +413,7 @@ async def _run_with_failover_async(
     raise _failed(tried, max_attempts) from last_exc
 
 
-def _safe_usage(usage_of: Callable[[Any], dict], result: Any) -> dict:
+def _safe_usage(usage_of: Callable[[Any], dict[str, Any]], result: Any) -> dict[str, Any]:
     try:
         return usage_of(result) or {}
     except Exception:  # pragma: no cover
@@ -388,7 +421,7 @@ def _safe_usage(usage_of: Callable[[Any], dict], result: Any) -> dict:
 
 
 # ======================================================================== runnables
-class _MultiProviderToolBoundRunnable(Runnable[LanguageModelInput, BaseMessage]):
+class _MultiProviderToolBoundRunnable(Runnable[LanguageModelInput, AIMessage]):
     """
     Runnable returned by MultiProviderChatLLM.bind_tools().
 
@@ -400,12 +433,12 @@ class _MultiProviderToolBoundRunnable(Runnable[LanguageModelInput, BaseMessage])
     def __init__(
         self,
         scheduler: LLMScheduler,
-        tools: list[Any],
+        tools: Sequence[Any],
         *,
         tool_choice: Any = None,
-        bind_kwargs: Optional[Dict[str, Any]] = None,
+        bind_kwargs: dict[str, Any] | None = None,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-        caller_timeout: Optional[float] = None,
+        caller_timeout: float | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.tools = tools
@@ -414,39 +447,45 @@ class _MultiProviderToolBoundRunnable(Runnable[LanguageModelInput, BaseMessage])
         self.max_attempts = max_attempts
         self.caller_timeout = validate_timeout(caller_timeout)
 
-    def _bind_endpoint(self, ep: EndpointState):
+    def _bind_endpoint(self, ep: EndpointState) -> Any:
         kwargs = dict(self.bind_kwargs)
         if self.tool_choice is not None:
             kwargs["tool_choice"] = self.tool_choice
         return ep.client.bind_tools(self.tools, **kwargs)
 
-    def invoke(self, input: LanguageModelInput, config: Optional[RunnableConfig] = None, **kwargs: Any) -> BaseMessage:
-        return run_with_failover_sync(
-            self.scheduler,
-            lambda ep: self._bind_endpoint(ep).invoke(input, config=config, **kwargs),
-            max_attempts=self.max_attempts,
-            phase=_phase_from_config(config),
-            usage_of=_usage_of_message,
-            caller_timeout=self.caller_timeout,
+    def invoke(self, input: LanguageModelInput, config: RunnableConfig | None = None, **kwargs: Any) -> AIMessage:
+        return cast(
+            AIMessage,
+            run_with_failover_sync(
+                self.scheduler,
+                lambda ep: self._bind_endpoint(ep).invoke(input, config=config, **kwargs),
+                max_attempts=self.max_attempts,
+                phase=_phase_from_config(config),
+                usage_of=_usage_of_message,
+                caller_timeout=self.caller_timeout,
+            ),
         )
 
     async def ainvoke(
-        self, input: LanguageModelInput, config: Optional[RunnableConfig] = None, **kwargs: Any
-    ) -> BaseMessage:
-        async def call(ep: EndpointState):
+        self, input: LanguageModelInput, config: RunnableConfig | None = None, **kwargs: Any
+    ) -> AIMessage:
+        async def call(ep: EndpointState) -> Any:
             return await self._bind_endpoint(ep).ainvoke(input, config=config, **kwargs)
 
-        return await run_with_failover_async(
-            self.scheduler,
-            call,
-            max_attempts=self.max_attempts,
-            phase=_phase_from_config(config),
-            usage_of=_usage_of_message,
-            caller_timeout=self.caller_timeout,
+        return cast(
+            AIMessage,
+            await run_with_failover_async(
+                self.scheduler,
+                call,
+                max_attempts=self.max_attempts,
+                phase=_phase_from_config(config),
+                usage_of=_usage_of_message,
+                caller_timeout=self.caller_timeout,
+            ),
         )
 
 
-class _MultiProviderStructuredRunnable(Runnable[LanguageModelInput, Union[Dict, BaseModel]]):
+class _MultiProviderStructuredRunnable(Runnable[LanguageModelInput, Union[dict[str, Any], BaseModel]]):  # noqa: UP007
     """
     Runnable returned by MultiProviderChatLLM.with_structured_output().
 
@@ -466,12 +505,12 @@ class _MultiProviderStructuredRunnable(Runnable[LanguageModelInput, Union[Dict, 
     def __init__(
         self,
         scheduler: LLMScheduler,
-        schema: Optional[Union[Dict, Type[BaseModel]]],
+        schema: dict[str, Any] | type[BaseModel] | None,
         *,
         include_raw: bool = False,
-        structured_kwargs: Optional[Dict[str, Any]] = None,
+        structured_kwargs: dict[str, Any] | None = None,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-        caller_timeout: Optional[float] = None,
+        caller_timeout: float | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.schema = schema
@@ -480,19 +519,19 @@ class _MultiProviderStructuredRunnable(Runnable[LanguageModelInput, Union[Dict, 
         self.max_attempts = max_attempts
         self.caller_timeout = validate_timeout(caller_timeout)
 
-    def _structured(self, ep: EndpointState):
+    def _structured(self, ep: EndpointState) -> Any:
         return ep.client.with_structured_output(self.schema, include_raw=True, **self.structured_kwargs)
 
-    def _unwrap(self, raw_result: Any) -> Any:
+    def _unwrap(self, raw_result: Any) -> dict[str, Any] | BaseModel:
         if self.include_raw:
-            return raw_result
+            return cast("dict[str, Any] | BaseModel", raw_result)
         if raw_result.get("parsing_error") is not None:
             raise raw_result["parsing_error"]  # a parse failure is not an endpoint failure
-        return raw_result["parsed"]
+        return cast("dict[str, Any] | BaseModel", raw_result["parsed"])
 
     def invoke(
-        self, input: LanguageModelInput, config: Optional[RunnableConfig] = None, **kwargs: Any
-    ) -> Union[Dict, BaseModel]:
+        self, input: LanguageModelInput, config: RunnableConfig | None = None, **kwargs: Any
+    ) -> dict[str, Any] | BaseModel:
         raw_result = run_with_failover_sync(
             self.scheduler,
             lambda ep: self._structured(ep).invoke(input, config=config, **kwargs),
@@ -504,9 +543,9 @@ class _MultiProviderStructuredRunnable(Runnable[LanguageModelInput, Union[Dict, 
         return self._unwrap(raw_result)
 
     async def ainvoke(
-        self, input: LanguageModelInput, config: Optional[RunnableConfig] = None, **kwargs: Any
-    ) -> Union[Dict, BaseModel]:
-        async def call(ep: EndpointState):
+        self, input: LanguageModelInput, config: RunnableConfig | None = None, **kwargs: Any
+    ) -> dict[str, Any] | BaseModel:
+        async def call(ep: EndpointState) -> Any:
             return await self._structured(ep).ainvoke(input, config=config, **kwargs)
 
         raw_result = await run_with_failover_async(
@@ -523,9 +562,9 @@ class _MultiProviderStructuredRunnable(Runnable[LanguageModelInput, Union[Dict, 
 class MultiProviderChatLLM(BaseChatModel):
     scheduler: LLMScheduler
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
-    caller_timeout: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    caller_timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
-    model_config = {"arbitrary_types_allowed": True}
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     @property
     def _llm_type(self) -> str:
@@ -535,14 +574,14 @@ class MultiProviderChatLLM(BaseChatModel):
         self,
         messages: list[BaseMessage],
         stop: list[str] | None = None,
-        run_manager=None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
         call_kwargs = dict(kwargs)
         if stop is not None:
             call_kwargs["stop"] = stop
 
-        async def call(ep: EndpointState):
+        async def call(ep: EndpointState) -> Any:
             return await ep.client.ainvoke(messages, **call_kwargs)
 
         response = await run_with_failover_async(
@@ -556,7 +595,13 @@ class MultiProviderChatLLM(BaseChatModel):
         # Return the endpoint's message as-is so tool_calls / usage / metadata survive.
         return ChatResult(generations=[ChatGeneration(message=response)])
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
         call_kwargs = dict(kwargs)
         if stop is not None:
             call_kwargs["stop"] = stop
@@ -573,11 +618,11 @@ class MultiProviderChatLLM(BaseChatModel):
 
     def with_structured_output(
         self,
-        schema: Optional[Union[Dict, Type[BaseModel]]] = None,
+        schema: dict[str, Any] | type[BaseModel] | None = None,
         *,
         include_raw: bool = False,
         **kwargs: Any,
-    ) -> Runnable[LanguageModelInput, Union[Dict, BaseModel]]:
+    ) -> Runnable[LanguageModelInput, dict[str, Any] | BaseModel]:
         """
         Structured output matching `schema` (Pydantic model, TypedDict or JSON schema),
         same contract as LangChain's with_structured_output. Supports invoke()/batch()
@@ -595,11 +640,11 @@ class MultiProviderChatLLM(BaseChatModel):
 
     def bind_tools(
         self,
-        tools: list[Any],
+        tools: Sequence[Any],
         *,
         tool_choice: Any = None,
         **kwargs: Any,
-    ) -> Runnable:
+    ) -> Runnable[LanguageModelInput, AIMessage]:
         """Bind tools dynamically: the endpoint is chosen at invocation time, not here."""
         return _MultiProviderToolBoundRunnable(
             scheduler=self.scheduler,
@@ -611,7 +656,7 @@ class MultiProviderChatLLM(BaseChatModel):
         )
 
     # ---- observability
-    def stats(self) -> list[dict]:
+    def stats(self) -> list[dict[str, Any]]:
         """Per-endpoint counters (calls, 429s, errors, limit usage, cooldowns)."""
         return self.scheduler.stats()
 
@@ -621,17 +666,17 @@ class MultiProviderChatLLM(BaseChatModel):
 
 
 def get_llm(
-    config: Union[str, Path],
+    config: str | Path,
     temperature: float = 0.0,
     max_wait_seconds: float = 60.0,
     *,
-    limits_path: Union[str, Path, None, LimitsCatalogue] = "auto",
+    limits_path: str | Path | LimitsCatalogue | None = "auto",
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-    caller_timeout: Optional[float] = None,
+    caller_timeout: float | None = None,
     strategy: str = "priority",
     safety_margin: float = 0.0,
-    cooldowns: Optional[CooldownPolicy] = None,
+    cooldowns: CooldownPolicy | None = None,
 ) -> MultiProviderChatLLM:
     """
     Build the pool from a YAML llm_config.

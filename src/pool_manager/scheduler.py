@@ -24,11 +24,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import time
 import threading
-from dataclasses import dataclass, field
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from typing import Awaitable, Callable, Optional
+from dataclasses import dataclass, field
+from typing import Any
 
 from pool_manager.endpoint_state import EndpointState
 
@@ -41,9 +42,9 @@ STRATEGIES = ("priority", "balanced")
 class _Waiter:
     deadline: float
     checked: bool = False
-    loop: Optional[asyncio.AbstractEventLoop] = None
-    signal: Optional[threading.Event] = field(default=None, repr=False)
-    ready: Optional[asyncio.Future] = field(default=None, repr=False)
+    loop: asyncio.AbstractEventLoop | None = None
+    signal: threading.Event | None = field(default=None, repr=False)
+    ready: asyncio.Future[None] | None = field(default=None, repr=False)
 
 
 class AllEndpointsExhausted(Exception):
@@ -53,7 +54,7 @@ class AllEndpointsExhausted(Exception):
     usable again, or None if unknown -- callers can use it to decide whether to wait.
     """
 
-    def __init__(self, message: str = "All endpoints are exhausted", *, retry_after: Optional[float] = None):
+    def __init__(self, message: str = "All endpoints are exhausted", *, retry_after: float | None = None):
         super().__init__(message)
         self.retry_after = retry_after
 
@@ -92,7 +93,7 @@ class LLMScheduler:
         self._admission_lock = threading.Lock()
         self._waiters: list[_Waiter] = []
 
-    def _join(self, deadline: float, loop=None) -> _Waiter:
+    def _join(self, deadline: float, loop: asyncio.AbstractEventLoop | None = None) -> _Waiter:
         waiter = _Waiter(deadline, loop=loop)
         with self._admission_lock:
             self._waiters.append(waiter)
@@ -107,7 +108,7 @@ class LLMScheduler:
                     self._notify_head_locked()
 
     @staticmethod
-    def _resolve(ready: asyncio.Future) -> None:
+    def _resolve(ready: asyncio.Future[None]) -> None:
         if not ready.done():
             ready.set_result(None)
 
@@ -148,6 +149,7 @@ class LLMScheduler:
 
     async def _wait_async(self, waiter: _Waiter, delay: float) -> None:
         ready = waiter.ready
+        assert ready is not None  # armed by _admit() before any wait
         sleeper = asyncio.ensure_future(self._asleep(delay))
         try:
             done, _ = await asyncio.wait((ready, sleeper), return_when=asyncio.FIRST_COMPLETED)
@@ -161,13 +163,14 @@ class LLMScheduler:
 
     def _wait_sync(self, waiter: _Waiter, delay: float) -> None:
         if self._sleep is time.sleep:
+            assert waiter.signal is not None  # armed by _admit() before any wait
             waiter.signal.wait(delay)
         else:
             # Retain injectable virtual-clock sleeps. They cannot be interrupted
             # like Event.wait, so keep the compatibility polling bound for them.
             self._sleep(min(delay, self.poll_interval))
 
-    def _admit(self, waiter: _Waiter, now: float, attempted):
+    def _admit(self, waiter: _Waiter, now: float, attempted: set[str] | None) -> tuple[EndpointState | None, float]:
         with self._admission_lock:
             # A delayed/cancelled task must not retain an expired queue position.
             old_head = self._waiters[0] if self._waiters else None
@@ -196,13 +199,13 @@ class LLMScheduler:
             return None, remaining
 
     # ----------------------------------------------------------------- selection
-    def _order_key(self, ep: EndpointState):
+    def _order_key(self, ep: EndpointState) -> tuple[int, int, int]:
         # Lower sorts first. use_seq (a strict counter) makes ties rotate through the keys (LRU).
         if self.strategy == "priority":
             return (ep.priority, ep.inflight, ep.use_seq)
         return (ep.inflight, ep.use_seq, ep.priority)
 
-    def _try_acquire(self, now: float, attempted: Optional[set[str]] = None) -> tuple[Optional[EndpointState], float]:
+    def _try_acquire(self, now: float, attempted: set[str] | None = None) -> tuple[EndpointState | None, float]:
         """One non-blocking pass. Returns (endpoint, 0) or (None, seconds until one may free up)."""
         ready: list[EndpointState] = []
         soonest = math.inf
@@ -218,7 +221,9 @@ class LLMScheduler:
                 return ep, 0.0
         return None, (0.0 if ready else soonest)
 
-    def _poll(self, now: float, deadline: float, attempted: Optional[set[str]] = None) -> tuple[Optional[EndpointState], float]:
+    def _poll(
+        self, now: float, deadline: float, attempted: set[str] | None = None
+    ) -> tuple[EndpointState | None, float]:
         ep, wait = self._try_acquire(now, attempted)
         if ep is not None:
             return ep, 0.0
@@ -247,7 +252,9 @@ class LLMScheduler:
         )
 
     # ------------------------------------------------------------------- acquire
-    async def acquire(self, max_wait: Optional[float] = None, *, attempted: Optional[set[str]] = None) -> tuple[EndpointState, float]:
+    async def acquire(
+        self, max_wait: float | None = None, *, attempted: set[str] | None = None
+    ) -> tuple[EndpointState, float]:
         """Reserve an endpoint, preferring untried eligible IDs. Returns (endpoint, seconds waited)."""
         budget = self.max_wait_seconds if max_wait is None else max(0.0, max_wait)
         start = self.clock()
@@ -262,7 +269,9 @@ class LLMScheduler:
         finally:
             self._leave(waiter)
 
-    def acquire_sync(self, max_wait: Optional[float] = None, *, attempted: Optional[set[str]] = None) -> tuple[EndpointState, float]:
+    def acquire_sync(
+        self, max_wait: float | None = None, *, attempted: set[str] | None = None
+    ) -> tuple[EndpointState, float]:
         budget = self.max_wait_seconds if max_wait is None else max(0.0, max_wait)
         start = self.clock()
         deadline = start + budget
@@ -277,7 +286,7 @@ class LLMScheduler:
             self._leave(waiter)
 
     @asynccontextmanager
-    async def allocate_endpoint(self, max_wait: Optional[float] = None):
+    async def allocate_endpoint(self, max_wait: float | None = None) -> AsyncIterator[EndpointState]:
         endpoint, _ = await self.acquire(max_wait)
         try:
             yield endpoint
@@ -286,7 +295,7 @@ class LLMScheduler:
             self.notify_changed()
 
     @contextmanager
-    def allocate_endpoint_sync(self, max_wait: Optional[float] = None):
+    def allocate_endpoint_sync(self, max_wait: float | None = None) -> Iterator[EndpointState]:
         endpoint, _ = self.acquire_sync(max_wait)
         try:
             yield endpoint
@@ -295,7 +304,7 @@ class LLMScheduler:
             self.notify_changed()
 
     # ------------------------------------------------------------- observability
-    def stats(self) -> list[dict]:
+    def stats(self) -> list[dict[str, Any]]:
         now = self.clock()
         return [ep.snapshot(now) for ep in self.endpoints]
 
@@ -307,7 +316,10 @@ class LLMScheduler:
         rows = self.stats()
         if not rows:
             return "(no endpoints)"
-        head = f"{'endpoint':<46} {'calls':>5} {'ok':>5} {'429':>4} {'quota':>5} {'5xx/net':>7} {'dead':>4}  {'rpm':>9} {'rpd':>11}  state"
+        head = (
+            f"{'endpoint':<46} {'calls':>5} {'ok':>5} {'429':>4} {'quota':>5} {'5xx/net':>7} {'dead':>4}  "
+            f"{'rpm':>9} {'rpd':>11}  state"
+        )
         lines = [head, "-" * len(head)]
         for r in rows:
             rpm = f"{r['rpm_used']}/{r['rpm_limit']}" if r["rpm_limit"] else f"{r['rpm_used']}/-"
@@ -315,7 +327,7 @@ class LLMScheduler:
             state = (
                 f"{r['cooldown_kind']} {r['cooldown_remaining_s']:.0f}s"
                 if r["cooldown_kind"]
-                else ("limit-wait %.0fs" % r["available_in_s"] if r["available_in_s"] > 0 else "ready")
+                else (f"limit-wait {r['available_in_s']:.0f}s" if r["available_in_s"] > 0 else "ready")
             )
             lines.append(
                 f"{r['id']:<46} {r['calls']:>5} {r['successes']:>5} {r['rate_limited']:>4} "

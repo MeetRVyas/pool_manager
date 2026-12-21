@@ -25,7 +25,7 @@ import contextvars
 import math
 import random
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Optional
 
 import langchain_google_genai.chat_models as gm
@@ -33,6 +33,7 @@ from google.genai.errors import ClientError, ServerError
 from langchain_core.messages import AIMessage
 
 from evals import vtime
+
 
 # ----------------------------------------------------------------- per-call attribution
 @dataclass

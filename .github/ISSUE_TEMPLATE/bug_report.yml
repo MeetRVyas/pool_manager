@@ -1,0 +1,42 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. **Never paste real API keys.** Config files only contain
+        environment-variable *names*, but check logs and tracebacks for secrets before posting.
+  - type: input
+    id: version
+    attributes:
+      label: pool-manager version
+      description: "Output of `python -c \"import pool_manager; print(pool_manager.__version__)\"`"
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python and OS
+      placeholder: "Python 3.12, Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal way to reproduce
+      description: Your config (provider/model names and key *variable names* only), the call you made, and your limits file if relevant.
+      render: python
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or traceback
+      description: "`print(llm.usage_report())` is often useful here."
+      render: text

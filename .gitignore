@@ -1,21 +1,41 @@
+# Secrets / local config
 .env
+/configs/local.yaml
+
+# Python
+__pycache__/
+*.py[cod]
 .venv/
 .uv-cache/
-__pycache__/
+
+# Packaging / build artifacts
+/dist/
+/build/
+*.egg-info/
+# Libraries do not pin their dev environment; CI deliberately resolves fresh dependencies.
+uv.lock
+
+# Test / tooling caches and reports
 .pytest_cache/
 .pytest_tmp/
 .pytest_tmp_final/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Evaluation outputs
 pool_eval_*/
-*.pyc
+/evals/results/
 output/
-files.zip
 
 # Local research archive
 /docs/*
+!/docs/architecture.md
 !/docs/caller_deadlines.md
 !/docs/benchmarks.md
 !/docs/final_metrics.md
-/evals/results/
 /scripts/build_claude_handoff.py
-/configs/local.yaml
 *.bundle

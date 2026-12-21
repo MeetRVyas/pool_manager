@@ -1,14 +1,15 @@
 """Test doubles: a controllable clock, scripted fake chat clients, and REAL SDK exceptions."""
+
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Optional
+from typing import Any
 
 import httpx
+import langchain_google_genai.chat_models as gm
 import openai
 from google.genai.errors import ClientError, ServerError
 from langchain_core.messages import AIMessage
-import langchain_google_genai.chat_models as gm
 
 from pool_manager.endpoint_state import CooldownPolicy, EndpointState
 from pool_manager.llm import MultiProviderChatLLM
@@ -55,7 +56,7 @@ class FakeClient:
     an Exception instance is raised, anything else (or an exhausted script) is a success.
     """
 
-    def __init__(self, name: str, script: Optional[list] = None, tokens: tuple[int, int] = (10, 5)) -> None:
+    def __init__(self, name: str, script: list | None = None, tokens: tuple[int, int] = (10, 5)) -> None:
         self.name = name
         self.script = list(script or [])
         self.tokens = tokens
@@ -132,10 +133,10 @@ class _Structured:
 # --------------------------------------------------------------------- build helpers
 def make_ep(
     ep_id: str,
-    client: Optional[FakeClient] = None,
+    client: FakeClient | None = None,
     *,
     priority: int = 0,
-    cooldowns: Optional[CooldownPolicy] = None,
+    cooldowns: CooldownPolicy | None = None,
     **limits: Any,
 ) -> EndpointState:
     return EndpointState(
@@ -149,18 +150,18 @@ def make_ep(
     )
 
 
-def make_scheduler(eps, ft: Optional[FakeTime] = None, **kwargs) -> LLMScheduler:
+def make_scheduler(eps, ft: FakeTime | None = None, **kwargs) -> LLMScheduler:
     ft = ft or FakeTime()
     kwargs.setdefault("max_wait_seconds", 60.0)
     return LLMScheduler(eps, clock=ft.now, sleep=ft.sleep, asleep=ft.asleep, **kwargs)
 
 
-def make_llm(eps, ft: Optional[FakeTime] = None, max_attempts: int = 6, **sched_kwargs) -> MultiProviderChatLLM:
+def make_llm(eps, ft: FakeTime | None = None, max_attempts: int = 6, **sched_kwargs) -> MultiProviderChatLLM:
     return MultiProviderChatLLM(scheduler=make_scheduler(eps, ft, **sched_kwargs), max_attempts=max_attempts)
 
 
 # ------------------------------------------------------- REAL SDK exceptions (as raised)
-def gemini_client_error(code: int, status: str, message: str, details: Optional[list] = None):
+def gemini_client_error(code: int, status: str, message: str, details: list | None = None):
     """A Gemini 4xx exactly as langchain-google-genai 4.x surfaces it (wrapper with __cause__)."""
     raw = ClientError(code, {"error": {"code": code, "message": message, "status": status, "details": details or []}})
     try:
@@ -180,7 +181,11 @@ def gemini_server_error(code: int, status: str, message: str):
 
 
 def gemini_429(retry: str = "34s", per_day: bool = False):
-    quota_id = "GenerateRequestsPerDayPerProjectPerModel-FreeTier" if per_day else "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+    quota_id = (
+        "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+        if per_day
+        else "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+    )
     return gemini_client_error(
         429,
         "RESOURCE_EXHAUSTED",
@@ -196,12 +201,12 @@ def gemini_429(retry: str = "34s", per_day: bool = False):
 _REQ = httpx.Request("POST", "https://example.test/v1/chat/completions")
 
 
-def openai_status_error(cls, status: int, headers: Optional[dict] = None, body: Optional[dict] = None):
+def openai_status_error(cls, status: int, headers: dict | None = None, body: dict | None = None):
     response = httpx.Response(status, request=_REQ, headers=headers or {})
     return cls(f"Error code: {status} - {body}", response=response, body=body)
 
 
-def openai_429(headers: Optional[dict] = None, body: Optional[dict] = None):
+def openai_429(headers: dict | None = None, body: dict | None = None):
     return openai_status_error(openai.RateLimitError, 429, headers, body)
 
 

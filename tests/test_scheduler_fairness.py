@@ -5,9 +5,8 @@ regressions require FIFO admission using the actual scheduler and endpoint state
 
 Offline only: real LLMScheduler + EndpointState on evals.vtime's virtual loop, no clients, no network.
 """
-import asyncio
 
-import pytest
+import asyncio
 
 from evals import vtime
 from evals.live_eval import Plan, arrivals
@@ -20,8 +19,9 @@ def serve(rate_per_min, calls=1000, *, seed=1, rpm=15, keys=2, max_wait=70.0, se
     offsets = arrivals(Plan(calls=calls, rate_per_min=rate_per_min, pattern="poisson", seed=seed))
 
     async def main():
-        endpoints = [EndpointState(id=f"k{i}", provider="g", model="m", client=None, rpm_limit=rpm)
-                     for i in range(keys)]
+        endpoints = [
+            EndpointState(id=f"k{i}", provider="g", model="m", client=None, rpm_limit=rpm) for i in range(keys)
+        ]
         scheduler = LLMScheduler(endpoints, max_wait_seconds=max_wait, clock=vtime.now)
         served, expired = [], []
 
@@ -45,8 +45,10 @@ def serve(rate_per_min, calls=1000, *, seed=1, rpm=15, keys=2, max_wait=70.0, se
 def max_overtakers(served, tolerance_s=1.0):
     """Largest number of callers served BEFORE one caller although they arrived more than `tolerance_s` later."""
     order = sorted(served)
-    return max((sum(1 for _, _, a2 in order[:pos] if a2 > arrival + tolerance_s)
-                for pos, (_, _, arrival) in enumerate(order)), default=0)
+    return max(
+        (sum(1 for _, _, a2 in order[:pos] if a2 > arrival + tolerance_s) for pos, (_, _, arrival) in enumerate(order)),
+        default=0,
+    )
 
 
 def test_no_local_waiting_at_80_percent_load_matches_live_evidence():
@@ -59,17 +61,17 @@ def test_no_local_waiting_at_80_percent_load_matches_live_evidence():
 
 def test_saturation_produces_long_but_bounded_waiting_not_failure_of_the_scheduler():
     """At rho = 1.0 a queue has no stable wait time; p95 of tens of seconds is expected backpressure."""
-    served, expired = serve(30)
+    served, _ = serve(30)
     waits = sorted(t - a for t, _, a in served)
-    assert waits[int(0.95 * len(waits))] > 25.0           # the observed 42 s scheduler p95 is in this regime
+    assert waits[int(0.95 * len(waits))] > 25.0  # the observed 42 s scheduler p95 is in this regime
 
 
 def test_service_order_follows_arrival_order_at_80_percent_load():
     served, expired = serve(24)
     assert not expired
-    assert max_overtakers(served) == 0                    # pre-FIFO: 9 on seed 1
+    assert max_overtakers(served) == 0  # pre-FIFO: 9 on seed 1
 
 
 def test_no_caller_expires_that_fifo_would_have_served():
-    served, expired = serve(30)
-    assert not expired                                    # pre-FIFO: 19/1000 on seed 1
+    _, expired = serve(30)
+    assert not expired  # pre-FIFO: 19/1000 on seed 1

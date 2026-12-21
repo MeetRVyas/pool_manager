@@ -1,4 +1,5 @@
 """FIFO queue cleanup and sync/async sharing, independent of provider traffic."""
+
 import asyncio
 import threading
 
@@ -12,8 +13,10 @@ def test_cancelled_oldest_waiter_leaves_no_blocker():
     async def scenario():
         ft = FakeTime(start=0)
         gate = asyncio.Event()
+
         async def blocked_sleep(delay):
             await gate.wait()
+
         ep = make_ep("google:m:KEY", rpm_limit=1)
         assert ep.try_reserve(0)
         ep.release()
@@ -32,6 +35,7 @@ def test_cancelled_oldest_waiter_leaves_no_blocker():
         assert chosen is ep
         chosen.release()
         assert sched._waiters == []
+
     asyncio.run(scenario())
 
 
@@ -39,8 +43,10 @@ def test_expired_head_does_not_block_a_later_caller():
     async def scenario():
         ft = FakeTime(start=0)
         gate = asyncio.Event()
+
         async def blocked_sleep(delay):
             await gate.wait()
+
         ep = make_ep("google:m:KEY")
         ep.cooldown_until = 0.5
         sched = LLMScheduler([ep], clock=ft.now, asleep=blocked_sleep, max_wait_seconds=1)
@@ -54,6 +60,7 @@ def test_expired_head_does_not_block_a_later_caller():
         with pytest.raises(AllEndpointsExhausted):
             await oldest
         assert sched._waiters == []
+
     asyncio.run(scenario())
 
 
@@ -66,9 +73,11 @@ def test_sync_and_async_callers_share_one_admission_order():
     ep.release()
     served = []
     failures = []
+
     def sync_sleep(delay):
         sync_waiting.set()
         assert release_sync.wait(5)
+
     async def async_sleep(delay):
         # A head-advance signal can interrupt this sleep before the fake clock
         # advances; tolerate another call after the sync head has been served.
@@ -76,7 +85,9 @@ def test_sync_and_async_callers_share_one_admission_order():
         release_sync.set()
         await asyncio.to_thread(thread.join, 5)
         ft.t = 120
+
     sched = LLMScheduler([ep], clock=ft.now, sleep=sync_sleep, asleep=async_sleep, max_wait_seconds=130)
+
     def worker():
         try:
             chosen, _ = sched.acquire_sync()
@@ -84,14 +95,17 @@ def test_sync_and_async_callers_share_one_admission_order():
             chosen.release()
         except BaseException as exc:
             failures.append(exc)
+
     thread = threading.Thread(target=worker)
     thread.start()
     assert sync_waiting.wait(5)
     ft.t = 60
+
     async def scenario():
         chosen, _ = await sched.acquire()
         served.append("async")
         chosen.release()
+
     try:
         asyncio.run(scenario())
     finally:

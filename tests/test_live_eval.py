@@ -4,19 +4,21 @@ everything around the network call: the schedule, the guards against accidental 
 plumbing that builds the pool / the single-key baseline, and the arithmetic of the report. The
 "provider" here is the evaluation harness's rate-limit-enforcing fake, driven on virtual time.
 """
-import functools
+
 import asyncio
+import functools
+import itertools
 import os
 import random
 
 import pytest
 import yaml
 
-from pool_manager import llm as pm
 from evals import live_eval, vtime
 from evals.metrics import CallResult
 from evals.provider import CallCtx, FakeGemini, World
 from evals.scenarios import MODELS, N_KEYS, Scenario
+from pool_manager import llm as pm
 
 SCN = Scenario("live-test", "", rho=1.0)
 
@@ -25,8 +27,10 @@ def test_real_loop_honors_arrival_offsets_instead_of_sending_every_call_at_once(
     async def check():
         observed = []
         loop = asyncio.get_running_loop()
+
         async def call(i):
             observed.append(loop.time())
+
         monkeypatch.setattr(live_eval, "build_target", lambda *a, **kw: live_eval.Target("timing", call, lambda: []))
         monkeypatch.setattr(live_eval, "arrivals", lambda plan: [0.02, 0.04])
         started = loop.time()
@@ -34,6 +38,7 @@ def test_real_loop_honors_arrival_offsets_instead_of_sending_every_call_at_once(
         assert metrics["success_rate"] == 1.0
         assert observed[0] - started >= 0.02
         assert observed[1] - started >= 0.04
+
     asyncio.run(check())
 
 
@@ -41,12 +46,14 @@ def test_live_run_records_overlapping_calls_and_each_latency(monkeypatch):
     async def check():
         async def call(i):
             await asyncio.sleep(0.01)
+
         monkeypatch.setattr(live_eval, "build_target", lambda *a, **kw: live_eval.Target("overlap", call, lambda: []))
         monkeypatch.setattr(live_eval, "arrivals", lambda plan: [0, 0, 0])
         metrics = await live_eval.run_mode("pool", "unused", live_eval.Plan(calls=3))
         assert metrics["max_concurrent_calls"] == 3
         assert [r["id"] for r in metrics["calls"]] == [0, 1, 2]
         assert all(r["outcome"] == "ok" and r["latency_s"] >= 0.01 for r in metrics["calls"])
+
     asyncio.run(check())
 
 
@@ -54,8 +61,10 @@ def test_live_run_records_overlapping_calls_and_each_latency(monkeypatch):
 def no_real_clients(monkeypatch):
     """Safety net: unless a test installs the fake provider, constructing a real client is a test failure. If a spend guard
     in live_eval ever regressed, the test must fail here instead of sending requests to a real API."""
+
     def explode(*a, **k):
         raise AssertionError("a real provider client was constructed in a test")
+
     monkeypatch.setattr(pm, "ChatGoogleGenerativeAI", explode)
     monkeypatch.setattr(pm, "ChatOpenAI", explode)
 
@@ -105,7 +114,7 @@ def test_paced_arrivals_keep_a_fixed_rate_without_poisson_bursts():
     times = live_eval.arrivals(plan)
     assert len(times) == 1400 and times[0] == 0
     assert times[-1] == pytest.approx(2331.6666666667)
-    assert all(b - a == pytest.approx(60 / 36) for a, b in zip(times, times[1:]))
+    assert all(b - a == pytest.approx(60 / 36) for a, b in itertools.pairwise(times))
     assert times == live_eval.arrivals(live_eval.Plan(calls=1400, rate_per_min=36, pattern="paced", seed=999))
     with pytest.raises(ValueError):
         live_eval.arrivals(live_eval.Plan(pattern="paced", rate_per_min=0))
@@ -116,7 +125,9 @@ def test_unknown_pattern_is_rejected():
         live_eval.arrivals(live_eval.Plan(pattern="zigzag"))
 
 
-@pytest.mark.parametrize("k,n,lo,hi", [(0, 10, 0.0, 0.2775), (10, 10, 0.7225, 1.0), (5, 10, 0.2366, 0.7634), (50, 100, 0.4038, 0.5962)])
+@pytest.mark.parametrize(
+    "k,n,lo,hi", [(0, 10, 0.0, 0.2775), (10, 10, 0.7225, 1.0), (5, 10, 0.2366, 0.7634), (50, 100, 0.4038, 0.5962)]
+)
 def test_wilson_matches_known_values(k, n, lo, hi):
     got = live_eval.wilson(k, n)
     assert got[0] == pytest.approx(lo, abs=2e-3) and got[1] == pytest.approx(hi, abs=2e-3)
@@ -135,18 +146,24 @@ def run(mode, cfg_paths, plan, world, monkeypatch):
 
 
 def test_pool_uses_every_key_and_succeeds_below_capacity(cfg, monkeypatch):
-    plan = live_eval.Plan(calls=120, rate_per_min=40, seed=2)             # ~half of the 75/min capacity
+    plan = live_eval.Plan(calls=120, rate_per_min=40, seed=2)  # ~half of the 75/min capacity
     m = run("pool", cfg, plan, new_world(), monkeypatch)
     assert m["n_calls"] == 120 and m["success_rate"] == 1.0
     assert m["keys_used"] == N_KEYS == m["keys_total"]
-    assert m["pool_rate_limit_responses"] == 0                           # the limits file pre-stopped everything
+    assert m["pool_rate_limit_responses"] == 0  # the limits file pre-stopped everything
     assert m["outcomes"] == {"ok": 120}
     assert 0.0 <= m["success_ci95_wilson"][0] <= 1.0 and m["success_ci95_wilson"][1] == 1.0
 
 
 def test_report_only_contains_metrics_that_are_valid_without_provider_counters(cfg, monkeypatch):
     m = run("pool", cfg, live_eval.Plan(calls=20, rate_per_min=30), new_world(), monkeypatch)
-    for invalid in ("efficiency", "ceiling_success", "provider_429_per_100_calls", "wasted_request_pct", "accepted_requests"):
+    for invalid in (
+        "efficiency",
+        "ceiling_success",
+        "provider_429_per_100_calls",
+        "wasted_request_pct",
+        "accepted_requests",
+    ):
         assert invalid not in m
     assert set(live_eval.LIVE_KEYS) <= set(m)
 
@@ -157,15 +174,15 @@ def touched(world):
 
 
 def test_single_key_baseline_uses_one_key_with_sdk_retries_and_does_worse_under_load(cfg, monkeypatch):
-    plan = live_eval.Plan(calls=120, rate_per_min=90, seed=4)            # far above one key's 10/min
+    plan = live_eval.Plan(calls=120, rate_per_min=90, seed=4)  # far above one key's 10/min
     w_single, w_pool = new_world(), new_world()
     single = run("single-key", cfg, plan, w_single, monkeypatch)
     pooled = run("pool", cfg, plan, w_pool, monkeypatch)
     assert single["success_rate"] < 0.5 < pooled["success_rate"]
     assert "keys_used" not in single and "SDK" in single["note"]
     assert single["target"] == "single-key (flash, LIVE_KEY_1)"
-    assert touched(w_single) == {"google:flash:KEY_1"}                   # one model, one key, nothing else
-    assert len(touched(w_pool)) == len(MODELS) * N_KEYS                  # the pool reached every (model, key)
+    assert touched(w_single) == {"google:flash:KEY_1"}  # one model, one key, nothing else
+    assert len(touched(w_pool)) == len(MODELS) * N_KEYS  # the pool reached every (model, key)
     # SDK retries are on: far more HTTP requests than calls, because each failed call was retried inside the client
     assert sum(sum(c.values()) for c in w_single.counters.values()) > 2 * plan.calls
 
@@ -194,7 +211,7 @@ def test_modes_run_back_to_back_with_a_pause_between_them(cfg, monkeypatch):
 
     out, elapsed = vtime.run_virtual(go)
     assert list(out) == ["single-key", "pool"]
-    assert elapsed >= 1000.0          # the runs themselves take ~1 virtual minute each, so only a real pause gets here
+    assert elapsed >= 1000.0  # the runs themselves take ~1 virtual minute each, so only a real pause gets here
 
 
 # ------------------------------------------------------------------------------------ CLI guards
@@ -209,7 +226,7 @@ def test_dry_run_checks_the_config_and_sends_nothing(cfg, capsys, monkeypatch):
     rc = live_eval.main(["--config", str(path), "--limits", str(limits), "--dry-run", "--calls", "10", "--yes"])
     out = capsys.readouterr().out
     assert rc == 0 and "dry run" in out and "flash" in out and "LIVE_KEY_3" in out
-    assert requests_sent(world) == 0                                       # even with --yes, a dry run sends nothing
+    assert requests_sent(world) == 0  # even with --yes, a dry run sends nothing
 
 
 def test_without_yes_nothing_is_sent_and_the_exit_code_says_so(cfg, capsys, monkeypatch):
@@ -228,11 +245,25 @@ def test_with_yes_the_cli_really_runs_and_writes_results(cfg, tmp_path, capsys, 
     world.latency_median, world.latency_sigma, world.reject_latency = 0.001, 0.0, 0.001
     patch_provider(monkeypatch, world)
     out_file = tmp_path / "r.json"
-    rc = live_eval.main(["--config", str(path), "--limits", str(limits), "--calls", "6", "--rate-per-min", "6000",
-                         "--yes", "--out", str(out_file)])
+    rc = live_eval.main(
+        [
+            "--config",
+            str(path),
+            "--limits",
+            str(limits),
+            "--calls",
+            "6",
+            "--rate-per-min",
+            "6000",
+            "--yes",
+            "--out",
+            str(out_file),
+        ]
+    )
     text = capsys.readouterr().out
     assert rc == 0 and "[pool]" in text and "success" in text
     import json
+
     data = json.loads(out_file.read_text())
     assert data["results"]["pool"]["n_calls"] == 6 and data["plan"]["calls"] == 6
     assert requests_sent(world) >= 6
@@ -261,8 +292,7 @@ def test_env_file_loads_missing_keys_without_overriding_existing_values(cfg, tmp
     monkeypatch.delenv("LIVE_KEY_2")
     env_file = tmp_path / "keys.env"
     env_file.write_text(f"LIVE_KEY_1=must-not-override\nLIVE_KEY_2={key2}\n")
-    rc = live_eval.main(["--config", str(path), "--limits", str(limits),
-                         "--env-file", str(env_file), "--dry-run"])
+    rc = live_eval.main(["--config", str(path), "--limits", str(limits), "--env-file", str(env_file), "--dry-run"])
     assert rc == 0
     assert os.environ["LIVE_KEY_1"] == existing
     assert os.environ["LIVE_KEY_2"] == key2
@@ -276,4 +306,4 @@ def test_formatting_handles_a_run_where_every_call_failed():
     m["target"] = "t"
     text = live_eval._fmt(m)
     assert m["success_rate"] == 0.0 and m["lat_p50"] is None and m["ratelimit_failure_rate"] == 1.0
-    assert "success              0.0%" in text and "p50 -" in text          # undefined percentiles print as "-", no crash
+    assert "success              0.0%" in text and "p50 -" in text  # undefined percentiles print as "-", no crash

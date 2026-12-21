@@ -17,12 +17,15 @@ def test_direct_rest_cases_are_exactly_once_per_endpoint_per_phase():
         await asyncio.sleep(0)
         active -= 1
         code = 503 if len(requests) == 1 else 200
-        return httpx.Response(code, json={"usageMetadata": {"totalTokenCount": 9}},
-                              headers={"server-timing": "gfet4t7; dur=1000"})
+        return httpx.Response(
+            code, json={"usageMetadata": {"totalTokenCount": 9}}, headers={"server-timing": "gfet4t7; dur=1000"}
+        )
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), event_hooks={
-            "request": [direct.request_hook], "response": [direct.response_hook]}) as client:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            event_hooks={"request": [direct.request_hook], "response": [direct.response_hook]},
+        ) as client:
             return await direct.run_cases(client, {name: name + "-fake" for name in direct.KEY_NAMES})
 
     result = asyncio.run(run())

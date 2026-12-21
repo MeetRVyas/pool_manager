@@ -1,8 +1,8 @@
 """Prepared-run safeguards, artifact integrity and tracing, with fake clients only."""
+
 import asyncio
 import json
 import logging
-from pathlib import Path
 
 import pytest
 
@@ -24,6 +24,7 @@ def env_file(tmp_path, monkeypatch):
 def test_offline_preparation_never_constructs_a_provider(profile, env_file, monkeypatch, capsys):
     def forbid(*args, **kwargs):
         raise AssertionError("Offline preparation constructed a provider")
+
     monkeypatch.setattr(runner, "get_llm", forbid)
     rc = runner.main(["--profile", profile, "--env-file", str(env_file)])
     output = capsys.readouterr().out
@@ -86,9 +87,13 @@ def test_duplicate_keys_are_rejected_offline(env_file, capsys):
 
 
 def test_explicit_live_mode_writes_complete_traces_with_fake_clients(env_file, tmp_path, monkeypatch):
-    monkeypatch.setitem(runner.PROFILES, "tiny", dict(calls=3, request_timeout=30, pattern="burst", config="lites.yaml"))
+    monkeypatch.setitem(
+        runner.PROFILES, "tiny", {"calls": 3, "request_timeout": 30, "pattern": "burst", "config": "lites.yaml"}
+    )
+
     def fake_pool(*args, **kwargs):
         return make_llm([make_ep("google:gemini-3.5-flash-lite:GEMINI_API_KEY", FakeClient("fake"))])
+
     monkeypatch.setattr(runner, "get_llm", fake_pool)
     monkeypatch.setattr(runner, "configure_logging", lambda *a: None)
     out = tmp_path / "runs"
@@ -113,14 +118,33 @@ def test_explicit_live_mode_writes_complete_traces_with_fake_clients(env_file, t
 
 
 def test_opt_in_diagnostics_and_timing_boundaries_with_fake_provider(env_file, tmp_path, monkeypatch):
-    monkeypatch.setitem(runner.PROFILES, "diagnostic-tiny",
-                        dict(calls=2, request_timeout=30, pattern="burst", config="lites.yaml"))
-    monkeypatch.setattr(runner, "get_llm", lambda *a, **k: make_llm([
-        make_ep("google:gemini-3.5-flash-lite:GEMINI_API_KEY", FakeClient("offline"))]))
+    monkeypatch.setitem(
+        runner.PROFILES,
+        "diagnostic-tiny",
+        {"calls": 2, "request_timeout": 30, "pattern": "burst", "config": "lites.yaml"},
+    )
+    monkeypatch.setattr(
+        runner,
+        "get_llm",
+        lambda *a, **k: make_llm([make_ep("google:gemini-3.5-flash-lite:GEMINI_API_KEY", FakeClient("offline"))]),
+    )
     monkeypatch.setattr(runner, "configure_logging", lambda *a: None)
     out = tmp_path / "diagnostic-runs"
-    assert runner.main(["--profile", "diagnostic-tiny", "--env-file", str(env_file),
-                        "--output-root", str(out), "--yes", "--diagnostics"]) == 0
+    assert (
+        runner.main(
+            [
+                "--profile",
+                "diagnostic-tiny",
+                "--env-file",
+                str(env_file),
+                "--output-root",
+                str(out),
+                "--yes",
+                "--diagnostics",
+            ]
+        )
+        == 0
+    )
     folder = next(out.iterdir())
     result = json.loads((folder / "results.json").read_text())
     manifest = json.loads((folder / "manifest.json").read_text())
@@ -139,6 +163,7 @@ def test_opt_in_diagnostics_and_timing_boundaries_with_fake_provider(env_file, t
 def test_failed_provider_initialization_leaves_checkpoint(env_file, tmp_path, monkeypatch):
     def fail(*a, **kw):
         raise RuntimeError("do not log credentials")
+
     monkeypatch.setattr(runner, "get_llm", fail)
     monkeypatch.setattr(runner, "configure_logging", lambda *a: None)
     out = tmp_path / "runs"
@@ -158,14 +183,19 @@ def test_json_and_log_filter_redact_values(tmp_path):
 
 
 def test_cancelled_call_preserves_partial_artifacts(env_file, tmp_path, monkeypatch):
-    monkeypatch.setitem(runner.PROFILES, "cancel", dict(calls=1, request_timeout=60, pattern="burst", config="lites.yaml"))
+    monkeypatch.setitem(
+        runner.PROFILES, "cancel", {"calls": 1, "request_timeout": 60, "pattern": "burst", "config": "lites.yaml"}
+    )
     manifest, secrets = runner.prepare("cancel", env_file)
+
     async def interrupted():
         entered = asyncio.Event()
+
         class WaitingClient(FakeClient):
             async def ainvoke(self, *args, **kwargs):
                 entered.set()
                 await asyncio.Future()
+
         pool = make_llm([make_ep("google:fake:key", WaitingClient("fake"))])
         monkeypatch.setattr(runner, "get_llm", lambda *a, **kw: pool)
         task = asyncio.create_task(runner.execute(manifest, tmp_path, secrets, 10))
@@ -173,6 +203,7 @@ def test_cancelled_call_preserves_partial_artifacts(env_file, tmp_path, monkeypa
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
     asyncio.run(interrupted())
     saved = json.loads((tmp_path / "checkpoint.json").read_text())
     assert saved["state"] == "interrupted_or_failed"

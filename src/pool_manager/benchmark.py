@@ -1,23 +1,28 @@
 """
-Latency / token / cost tracking for every LLM call in the pipeline.
+Latency, token and cost tracking for every call made through the pool.
 
-Every phase shares one MultiProviderChatLLM instance (see llm_registry.py),
-and every phase's chain ends in either `.with_structured_output(...)` or a
-plain chat call -- so this is a small, self-contained side-channel tracker,
-recorded from the single failover helper in pool_manager/llm.py that already
-does rate-limit bookkeeping (EndpointState), so sync, async, tool-bound and
-structured-output calls are all covered. Kept out of the pipeline's
-`State` for the same reason EndpointState is: it's infra/telemetry, not
-pipeline domain data.
+A small, self-contained side-channel tracker. Records are written from the single
+failover helper in ``pool_manager.llm`` that already does the rate-limit bookkeeping, so
+sync, async, tool-bound and structured-output calls are all covered. It is infrastructure
+telemetry: it never touches your application state.
+
+Cost estimates need a pricing file (``configs/pricing.yaml`` in the working directory, or
+a path you pass to :func:`reset_tracker`)::
+
+    gemini-2.5-flash:
+      input_per_1m: 0.30     # USD per million input tokens
+      output_per_1m: 2.50    # USD per million output tokens
+
+Without one, costs are reported as unknown (``None``); everything else still works.
 """
 
 from __future__ import annotations
 
 import threading
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
 import yaml
 
@@ -30,9 +35,9 @@ class CallRecord:
     provider: str
     model: str
     latency_s: float
-    input_tokens: Optional[int] = None
-    output_tokens: Optional[int] = None
-    endpoint_id: Optional[str] = None  # "provider:model:KEY_ENV_NAME" (never the key itself)
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    endpoint_id: str | None = None  # "provider:model:KEY_ENV_NAME" (never the key itself)
 
 
 @dataclass
@@ -51,7 +56,7 @@ class _Bucket:
             self.total_output_tokens += record.output_tokens
             self.tokens_known = True
 
-    def as_dict(self) -> dict:
+    def as_dict(self) -> dict[str, Any]:
         avg_latency = self.total_latency_s / self.call_count if self.call_count else 0.0
         return {
             "call_count": self.call_count,
@@ -63,7 +68,7 @@ class _Bucket:
 
 
 class BenchmarkTracker:
-    """Accumulates CallRecords in memory for the life of one pipeline run."""
+    """Accumulates CallRecords in memory for the life of the process (or until reset)."""
 
     def __init__(self, pricing_path: str | Path = PRICING_PATH) -> None:
         self._by_phase: dict[str, _Bucket] = defaultdict(_Bucket)
@@ -74,15 +79,17 @@ class BenchmarkTracker:
         self._pricing = self._load_pricing(pricing_path)
 
     @staticmethod
-    def _load_pricing(path: str | Path) -> dict:
+    def _load_pricing(path: str | Path) -> dict[str, Any]:
         p = Path(path)
         if not p.exists():
             return {}
         try:
-            with open(p) as f:
-                return yaml.safe_load(f) or {}
+            with open(p, encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+            # Valid YAML that is not a mapping (a list, a scalar) is just as unusable.
+            return data if isinstance(data, dict) else {}
         except Exception:
-            # A malformed pricing file should never break a pipeline run --
+            # A malformed pricing file should never break a run --
             # cost just reports as unknown.
             return {}
 
@@ -94,34 +101,30 @@ class BenchmarkTracker:
             if record.endpoint_id:
                 self._by_key[record.endpoint_id].add(record)
 
-    def _cost_usd(self, model: str, input_tokens: int, output_tokens: int) -> Optional[float]:
+    def _cost_usd(self, model: str, input_tokens: int, output_tokens: int) -> float | None:
         rates = self._pricing.get(model)
-        if not rates:
+        if not isinstance(rates, dict):
             return None
         in_rate = rates.get("input_per_1m")
         out_rate = rates.get("output_per_1m")
-        if in_rate is None or out_rate is None:
+        if not isinstance(in_rate, int | float) or not isinstance(out_rate, int | float):
             return None
-        return (input_tokens / 1_000_000) * in_rate + (output_tokens / 1_000_000) * out_rate
+        return float((input_tokens / 1_000_000) * in_rate + (output_tokens / 1_000_000) * out_rate)
 
-    def summary(self) -> dict:
+    def summary(self) -> dict[str, Any]:
         with self._lock:
             return self._summary_locked()
 
-    def _summary_locked(self) -> dict:
+    def _summary_locked(self) -> dict[str, Any]:
         by_phase = {phase: b.as_dict() for phase, b in self._by_phase.items()}
         by_key = {endpoint_id: b.as_dict() for endpoint_id, b in self._by_key.items()}
 
-        by_endpoint: dict[str, dict] = {}
+        by_endpoint: dict[str, dict[str, Any]] = {}
         total_cost = 0.0
         cost_known = False
         for (provider, model), b in self._by_endpoint.items():
             entry = b.as_dict()
-            cost = (
-                self._cost_usd(model, b.total_input_tokens, b.total_output_tokens)
-                if b.tokens_known
-                else None
-            )
+            cost = self._cost_usd(model, b.total_input_tokens, b.total_output_tokens) if b.tokens_known else None
             if cost is not None:
                 total_cost += cost
                 cost_known = True
@@ -137,8 +140,8 @@ class BenchmarkTracker:
         }
 
 
-def render_markdown(summary: dict) -> str:
-    """Human-readable counterpart to summary() -- outputs/benchmark.md."""
+def render_markdown(summary: dict[str, Any]) -> str:
+    """Human-readable (Markdown) counterpart to :meth:`BenchmarkTracker.summary`."""
     lines = ["# Benchmark Report", "", f"Total LLM calls: {summary['total_calls']}"]
 
     total_cost = summary["total_estimated_cost_usd"]
@@ -163,22 +166,17 @@ def render_markdown(summary: dict) -> str:
     lines += ["", "## By Endpoint", ""]
     for endpoint, b in summary["by_endpoint"].items():
         cost = f"${b['estimated_cost_usd']}" if b["estimated_cost_usd"] is not None else "n/a"
-        lines.append(
-            f"- **{endpoint}** — {b['call_count']} calls, "
-            f"avg latency {b['avg_latency_s']}s, cost {cost}"
-        )
+        lines.append(f"- **{endpoint}** — {b['call_count']} calls, avg latency {b['avg_latency_s']}s, cost {cost}")
 
     if summary.get("by_key"):
         lines += ["", "## By API Key (endpoint)", ""]
         for endpoint_id, b in summary["by_key"].items():
-            lines.append(
-                f"- **{endpoint_id}** — {b['call_count']} calls, avg latency {b['avg_latency_s']}s"
-            )
+            lines.append(f"- **{endpoint_id}** — {b['call_count']} calls, avg latency {b['avg_latency_s']}s")
 
     return "\n".join(lines) + "\n"
 
 
-_tracker: Optional[BenchmarkTracker] = None
+_tracker: BenchmarkTracker | None = None
 
 
 def get_tracker() -> BenchmarkTracker:
@@ -189,7 +187,7 @@ def get_tracker() -> BenchmarkTracker:
 
 
 def reset_tracker(pricing_path: str | Path = PRICING_PATH) -> BenchmarkTracker:
-    """Starts a fresh tracker -- used at the top of a pipeline run, and by tests."""
+    """Start a fresh tracker, e.g. at the top of a run or in tests."""
     global _tracker
     _tracker = BenchmarkTracker(pricing_path)
     return _tracker

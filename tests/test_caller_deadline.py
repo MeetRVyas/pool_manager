@@ -1,4 +1,5 @@
 """Caller deadline behavior with real pool/scheduler and fake providers only."""
+
 import asyncio
 import threading
 import time
@@ -8,7 +9,7 @@ import pytest
 from pool_manager.deadline import CallerDeadlineExceeded
 from pool_manager.llm import MultiProviderChatLLM
 from pool_manager.scheduler import LLMScheduler
-from tests.fakes import FakeClient, make_ep, gemini_server_error
+from tests.fakes import FakeClient, gemini_server_error, make_ep
 
 
 def selected(pool, path):
@@ -37,37 +38,48 @@ def test_deadline_preserves_success_and_retry_paths(mode, path):
 @pytest.mark.parametrize("path", ["plain", "tools", "structured"])
 def test_deadline_cancels_async_or_returns_without_releasing_active_sync_sdk_work(mode, path):
     entered, finish, released = threading.Event(), threading.Event(), threading.Event()
+
     class Blocked(FakeClient):
         def _next(self):
             self.calls += 1
             entered.set()
             assert finish.wait(5)
+
         async def ainvoke(self, *args, **kwargs):
             self.calls += 1
             entered.set()
             await asyncio.Event().wait()
+
         def bind_tools(self, *args, **kwargs):
             return self
+
         def with_structured_output(self, *args, **kwargs):
             return self
+
     client = Blocked("blocked")
     ep = make_ep("google:m:KEY", client)
     release = ep.release
     releases = []
+
     def counted_release():
         releases.append(1)
         release()
         released.set()
+
     ep.release = counted_release
     healthy = make_ep("google:fallback:KEY", FakeClient("unused"), priority=1)
     pool = MultiProviderChatLLM(scheduler=LLMScheduler([ep, healthy]), caller_timeout=0.08)
     runnable = selected(pool, path)
     try:
-        with pytest.raises(CallerDeadlineExceeded):
+
+        def call():
             if mode == "sync":
                 runnable.invoke("test")
             else:
                 asyncio.run(runnable.ainvoke("test"))
+
+        with pytest.raises(CallerDeadlineExceeded):
+            call()
         assert entered.is_set()
         assert healthy.calls == 0  # caller expiry is not an endpoint error or a retry
         assert ep.server_errors == 0 and ep.successes == 0
@@ -86,9 +98,11 @@ def test_deadline_cancels_queued_acquisition_without_reserving_quota():
     async def scenario():
         sleeping = asyncio.Event()
         gate = asyncio.Event()
+
         async def wait(delay):
             sleeping.set()
             await gate.wait()
+
         ep = make_ep("google:m:KEY")
         ep.cooldown_until = time.monotonic() + 0.01
         sched = LLMScheduler([ep], asleep=wait)
@@ -106,16 +120,19 @@ def test_deadline_cancels_queued_acquisition_without_reserving_quota():
             with pytest.raises(asyncio.CancelledError):
                 await oldest
         assert sched._waiters == []
+
     asyncio.run(scenario())
 
 
 def test_external_async_cancellation_keeps_its_identity_and_releases_once():
     async def scenario():
         entered = asyncio.Event()
+
         class Blocked(FakeClient):
             async def ainvoke(self, *args, **kwargs):
                 entered.set()
                 await asyncio.Event().wait()
+
         ep = make_ep("google:m:KEY", Blocked("waiting"))
         pool = MultiProviderChatLLM(scheduler=LLMScheduler([ep]), caller_timeout=2)
         task = asyncio.create_task(pool.ainvoke("test"))
@@ -124,6 +141,7 @@ def test_external_async_cancellation_keeps_its_identity_and_releases_once():
         with pytest.raises(asyncio.CancelledError):
             await task
         assert ep.inflight == 0 and ep.server_errors == 0
+
     asyncio.run(scenario())
 
 
@@ -135,4 +153,5 @@ def test_invalid_deadlines_rejected(timeout):
 
 def test_deadline_outcome_is_not_misreported_as_a_provider_5xx():
     from evals.sim import outcome_of
+
     assert outcome_of(CallerDeadlineExceeded("expired")) == "deadline_exceeded"

@@ -7,19 +7,19 @@ global and enabled only with an explicit stack_dumps=True opt-in.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
-from contextlib import suppress
 import contextvars
 import faulthandler
 import inspect
 import itertools
 import json
 import logging
-from pathlib import Path
 import sys
 import threading
 import time
 import traceback
+from collections import deque
+from contextlib import suppress
+from pathlib import Path
 
 CALL = contextvars.ContextVar("diagnostic_call", default=None)
 _DUMP_OWNER = threading.Lock()

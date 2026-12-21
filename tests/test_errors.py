@@ -1,12 +1,17 @@
 """Classification of REAL provider exceptions -> what the pool should do about them."""
+
 import httpx
 import openai
 import pytest
 
 from pool_manager.errors import Kind, classify, parse_duration
 from tests.fakes import (
-    gemini_429, gemini_client_error, gemini_server_error,
-    openai_429, openai_500, openai_status_error,
+    gemini_429,
+    gemini_client_error,
+    gemini_server_error,
+    openai_429,
+    openai_500,
+    openai_status_error,
 )
 
 
@@ -14,7 +19,7 @@ from tests.fakes import (
 def test_gemini_429_wrapper_with_no_code_is_still_a_rate_limit():
     # langchain-google-genai 4.x raises GoogleRateLimitError whose own .code is None.
     exc = gemini_429(retry="34s")
-    assert getattr(exc, "code", None) is None          # the property v3 relied on
+    assert getattr(exc, "code", None) is None  # the property v3 relied on
     info = classify(exc)
     assert info.kind is Kind.RATE_LIMIT
     assert info.status == 429
@@ -52,7 +57,10 @@ def test_gemini_auth_and_missing_model_are_dead(code, status):
 
 
 def test_gemini_ordinary_400_is_fatal_and_must_reach_the_caller():
-    assert classify(gemini_client_error(400, "INVALID_ARGUMENT", "Unable to submit request: bad schema")).kind is Kind.FATAL
+    assert (
+        classify(gemini_client_error(400, "INVALID_ARGUMENT", "Unable to submit request: bad schema")).kind
+        is Kind.FATAL
+    )
 
 
 # ------------------------------------------------------------------------- OpenAI
@@ -67,7 +75,9 @@ def test_openai_retry_after_ms_header_wins():
 
 
 def test_openai_429_message_duration_is_parsed():
-    exc = openai_429(body={"error": {"message": "Rate limit reached. Please try again in 6m0s.", "code": "rate_limit_exceeded"}})
+    exc = openai_429(
+        body={"error": {"message": "Rate limit reached. Please try again in 6m0s.", "code": "rate_limit_exceeded"}}
+    )
     assert classify(exc).retry_after == pytest.approx(360.0)
 
 
@@ -80,7 +90,9 @@ def test_openai_500_is_transient():
     assert classify(openai_500()).kind is Kind.TRANSIENT
 
 
-@pytest.mark.parametrize("cls,status", [(openai.AuthenticationError, 401), (openai.PermissionDeniedError, 403), (openai.NotFoundError, 404)])
+@pytest.mark.parametrize(
+    "cls,status", [(openai.AuthenticationError, 401), (openai.PermissionDeniedError, 403), (openai.NotFoundError, 404)]
+)
 def test_openai_auth_and_not_found_are_dead(cls, status):
     assert classify(openai_status_error(cls, status)).kind is Kind.DEAD
 
@@ -96,7 +108,9 @@ def test_openai_connection_and_timeout_errors_are_transient():
 
 
 # ------------------------------------------------------------------------- generic
-@pytest.mark.parametrize("exc", [TimeoutError(), ConnectionResetError(), httpx.ReadTimeout("t"), httpx.ConnectError("c")])
+@pytest.mark.parametrize(
+    "exc", [TimeoutError(), ConnectionResetError(), httpx.ReadTimeout("t"), httpx.ConnectError("c")]
+)
 def test_network_level_errors_are_transient(exc):
     assert classify(exc).kind is Kind.TRANSIENT
 
@@ -126,7 +140,15 @@ def test_langchain_typed_error_without_any_status():
 
 @pytest.mark.parametrize(
     "text,expected",
-    [("34.07s", 34.07), ("6m0s", 360.0), ("20ms", 0.02), ("1h2m", 3720.0), ("1m30s", 90.0), ("nonsense", None), ("", None)],
+    [
+        ("34.07s", 34.07),
+        ("6m0s", 360.0),
+        ("20ms", 0.02),
+        ("1h2m", 3720.0),
+        ("1m30s", 90.0),
+        ("nonsense", None),
+        ("", None),
+    ],
 )
 def test_parse_duration(text, expected):
     got = parse_duration(text)

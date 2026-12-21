@@ -4,27 +4,28 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextvars
-from dataclasses import asdict
-from datetime import datetime, timezone
 import hashlib
 import importlib.metadata
 import json
 import logging
 import os
-from pathlib import Path
 import platform
 import re
 import subprocess
 import sys
 import time
 import uuid
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
 
-from dotenv import load_dotenv
 import yaml
+from dotenv import load_dotenv
 
-from evals.live_eval import Plan, arrivals, summarize_live, _fmt
+from evals.live_eval import Plan, _fmt, arrivals, summarize_live
+from evals.loop_diagnostics import CALL as DIAGNOSTIC_CALL
+from evals.loop_diagnostics import LoopDiagnostics, backend_metadata, timing_summary
 from evals.metrics import percentile
-from evals.loop_diagnostics import CALL as DIAGNOSTIC_CALL, LoopDiagnostics, backend_metadata, timing_summary
 from evals.sim import _drive, outcome_of
 from pool_manager.errors import classify
 from pool_manager.limits import LimitsCatalogue
@@ -70,13 +71,13 @@ def source_metadata():
                                            text=True, encoding="utf-8").strip()
         except (OSError, subprocess.CalledProcessError):
             return None
-    paths = sorted((ROOT / "pool_manager").glob("*.py")) + [
+    paths = sorted((ROOT / "src" / "pool_manager").glob("*.py")) + [
         Path(__file__), ROOT / "evals/live_eval.py", ROOT / "evals/sim.py",
         ROOT / "evals/loop_diagnostics.py", ROOT / "evals/metrics.py",
     ]
     hashes = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     versions = {}
-    for name in ("langchain-core", "langchain-google-genai", "google-genai", "langchain-openai",
+    for name in ("pool-manager", "langchain-core", "langchain-google-genai", "google-genai", "langchain-openai",
                  "python-dotenv", "pyyaml", "httpx", "httpcore", "httpx2", "truststore"):
         try:
             versions[name] = importlib.metadata.version(name)

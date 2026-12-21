@@ -2,16 +2,23 @@
 Chaos simulation: a fake provider that ENFORCES real rate limits, a 503 outage and a revoked key,
 driven through the public MultiProviderChatLLM API on a fake clock.
 """
+
 import collections
+
+from langchain_core.messages import AIMessage
 
 from pool_manager.llm import MultiProviderChatLLM
 from pool_manager.scheduler import LLMScheduler
 from tests.fakes import (
-    FakeTime, gemini_429, gemini_client_error, gemini_server_error, make_ep, run,
+    FakeTime,
+    gemini_429,
+    gemini_client_error,
+    gemini_server_error,
+    make_ep,
+    run,
 )
-from langchain_core.messages import AIMessage
 
-LATENCY = 0.4   # simulated seconds per provider call
+LATENCY = 0.4  # simulated seconds per provider call
 
 
 class EnforcingProvider:
@@ -36,18 +43,20 @@ class EnforcingProvider:
             raise gemini_429(retry="25s")
         self.window.append(now)
         self.ok += 1
-        return AIMessage(content=self.id, usage_metadata={"input_tokens": 100, "output_tokens": 20, "total_tokens": 120})
+        return AIMessage(
+            content=self.id, usage_metadata={"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
+        )
 
 
 def build(ft):
     spec = [  # (id, priority, true_rpm, yaml_rpm or None, extra provider behaviour)
         ("google:flash:KEY_1", 0, 10, 10, {}),
-        ("google:flash:KEY_2", 0, 10, 10, {"outage": (1030.0, 1075.0)}),   # 45 s of 503s
+        ("google:flash:KEY_2", 0, 10, 10, {"outage": (1030.0, 1075.0)}),  # 45 s of 503s
         ("google:flash:KEY_3", 0, 10, 10, {}),
         ("google:lite:KEY_1", 1, 15, 15, {}),
         ("google:lite:KEY_2", 1, 15, 15, {}),
-        ("google:lite:KEY_3", 1, 15, 15, {"revoked": True}),               # dead key
-        ("groq:llama:KEY_1", 2, 20, None, {}),                              # NO yaml limit -> reactive only
+        ("google:lite:KEY_3", 1, 15, 15, {"revoked": True}),  # dead key
+        ("groq:llama:KEY_1", 2, 20, None, {}),  # NO yaml limit -> reactive only
     ]
     eps, providers = [], {}
     for ep_id, prio, true_rpm, yaml_rpm, extra in spec:
@@ -80,13 +89,13 @@ def test_pool_serves_every_call_through_limits_an_outage_and_a_dead_key():
             try:
                 out = await llm.ainvoke(f"q{i}")
                 served[out.content] += 1
-            except Exception as exc:   # anything reaching the caller is a failure of the pool
+            except Exception as exc:  # anything reaching the caller is a failure of the pool
                 failures.append(repr(exc))
             per_call.append(ft.now() - t0)
 
     run(workload())
 
-    assert failures == []                                              # never stopped, never crashed
+    assert failures == []  # never stopped, never crashed
     assert sum(served.values()) == 400
 
     # PRE-STOP: models with a YAML limit never drew a 429 from the provider.
@@ -104,8 +113,14 @@ def test_pool_serves_every_call_through_limits_an_outage_and_a_dead_key():
 
     # All healthy keys carried traffic.
     used = {k for k, p in providers.items() if p.ok > 0}
-    assert {"google:flash:KEY_1", "google:flash:KEY_2", "google:flash:KEY_3",
-            "google:lite:KEY_1", "google:lite:KEY_2", "groq:llama:KEY_1"} <= used
+    assert {
+        "google:flash:KEY_1",
+        "google:flash:KEY_2",
+        "google:flash:KEY_3",
+        "google:lite:KEY_1",
+        "google:lite:KEY_2",
+        "groq:llama:KEY_1",
+    } <= used
 
     # Bounded waiting: no single call ever stalled longer than the wait budget (+ its own latency).
     assert max(per_call) <= 60 + 6 * LATENCY

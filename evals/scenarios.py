@@ -16,8 +16,8 @@ implementation, so success there is bounded by 1/rho and efficiency is what is c
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field, replace
-from typing import Callable, Optional
+from dataclasses import dataclass
+from typing import Optional
 
 from evals.provider import Spec
 

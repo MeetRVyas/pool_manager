@@ -1,0 +1,124 @@
+name: Release
+
+# Pushing a tag like v1.0.0 publishes to PyPI and creates a GitHub Release.
+# Running the workflow by hand (workflow_dispatch) does a dry run: it builds and
+# uploads to TestPyPI only. Publishing uses PyPI Trusted Publishing (OIDC), so no
+# API token is stored in this repository. See CONTRIBUTING.md for the one-time setup.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No dependency caching in this workflow: release artifacts must not depend on a cache.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Verify the tag, pyproject.toml version and CHANGELOG.md agree
+        if: github.ref_type == 'tag'
+        run: python3 scripts/release_tools.py check-tag "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Validate metadata (twine)
+        run: uvx twine@7.0.0 check --strict dist/*.whl dist/*.tar.gz
+      - name: Validate wheel contents
+        run: uvx check-wheel-contents@0.6.3 dist/*.whl
+      - name: Run the test suite against the built wheel (not the source tree)
+        run: |
+          uv venv "$RUNNER_TEMP/wheel-venv"
+          uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" dist/*.whl pytest pytest-timeout httpx python-dotenv
+          "$RUNNER_TEMP/wheel-venv/bin/python" -c "import pool_manager; print('testing', pool_manager.__file__)"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pytest -q -p no:cacheprovider
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  publish-testpypi:
+    name: Publish to TestPyPI (dry run)
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/pool-manager/
+    permissions:
+      id-token: write # Trusted Publishing (OIDC)
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
+  publish-pypi:
+    name: Publish to PyPI
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pool-manager/
+    permissions:
+      id-token: write # Trusted Publishing (OIDC)
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # Digital attestations (PEP 740) are generated and uploaded by default.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    name: Create GitHub Release
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the GitHub Release and upload the distributions to it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Create the release from the changelog entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 scripts/release_tools.py notes "${TAG#v}" > release-notes.md
+          flags=(--verify-tag)
+          case "$TAG" in *a[0-9]* | *b[0-9]* | *rc[0-9]*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" dist/*.whl dist/*.tar.gz --title "$TAG" --notes-file release-notes.md "${flags[@]}"

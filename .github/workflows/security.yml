@@ -1,0 +1,58 @@
+name: Security audit
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  pull_request:
+    paths:
+      - pyproject.toml
+      - .github/**
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  pip-audit:
+    name: Audit runtime dependencies for known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Resolve the runtime dependency tree
+        run: uv export --no-default-groups --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+      - name: pip-audit
+        run: uvx pip-audit@2.10.1 --requirement "$RUNNER_TEMP/requirements.txt" --disable-pip --no-deps --progress-spinner off
+
+  workflow-audit:
+    # Online mode adds checks that need the GitHub API (impostor commits, tag/SHA mismatches,
+    # known-vulnerable actions). Kept out of the gating CI job on purpose: a new advisory should
+    # raise an alert here, not block unrelated pull requests.
+    name: Audit workflows and action pins (online)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: zizmor
+        run: uvx zizmor@1.33.1 --no-progress --format plain .github
+        env:
+          GH_TOKEN: ${{ github.token }}

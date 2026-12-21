@@ -64,11 +64,11 @@ The wrapper also supports `bind_tools` and `with_structured_output`. Those paths
 
 | Location | Responsibility |
 | --- | --- |
-| [pool_manager/llm.py](../pool_manager/llm.py) | Endpoint construction, LangChain integration, sync/async failover, tool and structured-output wrappers |
-| [scheduler.py](../pool_manager/scheduler.py) | Select/reserve eligible endpoints, enforce bounded waiting, expose pool statistics |
-| [endpoint_state.py](../pool_manager/endpoint_state.py) | Sliding windows, daily counters, cooldowns and per-endpoint health |
-| [limits.py](../pool_manager/limits.py), [errors.py](../pool_manager/errors.py) | YAML model-limit resolution, calendar resets and wrapped-provider error classification |
-| [benchmark.py](../pool_manager/benchmark.py) | Usage/benchmark tracking |
+| [pool_manager/llm.py](../src/pool_manager/llm.py) | Endpoint construction, LangChain integration, sync/async failover, tool and structured-output wrappers |
+| [scheduler.py](../src/pool_manager/scheduler.py) | Select/reserve eligible endpoints, enforce bounded waiting, expose pool statistics |
+| [endpoint_state.py](../src/pool_manager/endpoint_state.py) | Sliding windows, daily counters, cooldowns and per-endpoint health |
+| [limits.py](../src/pool_manager/limits.py), [errors.py](../src/pool_manager/errors.py) | YAML model-limit resolution, calendar resets and wrapped-provider error classification |
+| [benchmark.py](../src/pool_manager/benchmark.py) | Usage/benchmark tracking |
 | `configs/`, `configs/evals/` | Application settings and isolated experiment settings; key variable names, not credentials |
 | `tests/`, `evals/` | Regression tests, simulated providers, live workload runner and timing diagnostics |
 

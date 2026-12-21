@@ -31,10 +31,11 @@ from __future__ import annotations
 import fnmatch
 import functools
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Any, Mapping, Optional, Union
+from typing import Any
 
 import yaml
 
@@ -44,9 +45,12 @@ DAILY_RESET_MODES = ("rolling", "midnight_pt", "midnight_utc")
 
 # yaml field name (and accepted aliases) -> canonical field
 _FIELD_ALIASES = {
-    "rpm": "rpm", "rpm_limit": "rpm",
-    "rpd": "rpd", "rpd_limit": "rpd",
-    "tpm": "tpm", "tpm_limit": "tpm",
+    "rpm": "rpm",
+    "rpm_limit": "rpm",
+    "rpd": "rpd",
+    "rpd_limit": "rpd",
+    "tpm": "tpm",
+    "tpm_limit": "tpm",
     "daily_reset": "daily_reset",
 }
 
@@ -63,9 +67,9 @@ def _norm_provider(name: str) -> str:
 class Limits:
     """Per-endpoint limits. ``None`` means 'not limited proactively'."""
 
-    rpm: Optional[int] = None
-    rpd: Optional[int] = None
-    tpm: Optional[int] = None
+    rpm: int | None = None
+    rpd: int | None = None
+    tpm: int | None = None
     daily_reset: str = "rolling"
     source: str = "none (reactive handling only)"
 
@@ -73,14 +77,14 @@ class Limits:
     def is_empty(self) -> bool:
         return self.rpm is None and self.rpd is None and self.tpm is None
 
-    def with_margin(self, margin: float) -> "Limits":
+    def with_margin(self, margin: float) -> Limits:
         """Pre-stop early: margin=0.1 enforces 90% of each limit (never below 1)."""
         if not 0.0 <= margin < 1.0:
             raise ValueError(f"safety_margin must be in [0, 1), got {margin!r}")
         if margin == 0.0:
             return self
 
-        def shrink(v: Optional[int]) -> Optional[int]:
+        def shrink(v: int | None) -> int | None:
             return None if v is None else max(1, int(v * (1.0 - margin)))
 
         return replace(self, rpm=shrink(self.rpm), rpd=shrink(self.rpd), tpm=shrink(self.tpm))
@@ -104,14 +108,10 @@ def parse_limits_entry(raw: Any, where: str) -> Limits:
     for key, value in raw.items():
         name = _FIELD_ALIASES.get(str(key).strip().lower())
         if name is None:
-            raise ValueError(
-                f"{where}: unknown field {key!r} (allowed: rpm, rpd, tpm, daily_reset)"
-            )
+            raise ValueError(f"{where}: unknown field {key!r} (allowed: rpm, rpd, tpm, daily_reset)")
         if name == "daily_reset":
             if value not in DAILY_RESET_MODES:
-                raise ValueError(
-                    f"{where}: daily_reset must be one of {DAILY_RESET_MODES}, got {value!r}"
-                )
+                raise ValueError(f"{where}: daily_reset must be one of {DAILY_RESET_MODES}, got {value!r}")
         else:
             if value is None:
                 continue
@@ -131,7 +131,7 @@ class LimitsCatalogue:
 
     def __init__(
         self,
-        sections: Optional[Mapping[str, Mapping[str, Limits]]] = None,
+        sections: Mapping[str, Mapping[str, Limits]] | None = None,
         origin: str = "<memory>",
     ) -> None:
         self._sections: dict[str, dict[str, Limits]] = {
@@ -142,7 +142,7 @@ class LimitsCatalogue:
 
     # ------------------------------------------------------------------ loading
     @classmethod
-    def from_dict(cls, data: Any, origin: str = "<dict>") -> "LimitsCatalogue":
+    def from_dict(cls, data: Any, origin: str = "<dict>") -> LimitsCatalogue:
         if data is None:
             return cls({}, origin)
         if not isinstance(data, Mapping):
@@ -157,14 +157,14 @@ class LimitsCatalogue:
         return cls(sections, origin)
 
     @classmethod
-    def from_file(cls, path: Union[str, Path]) -> "LimitsCatalogue":
+    def from_file(cls, path: str | Path) -> LimitsCatalogue:
         path = Path(path)
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         return cls.from_dict(data, origin=str(path))
 
     # ------------------------------------------------------------------- lookup
-    def lookup(self, provider: str, model: str) -> Optional[Limits]:
+    def lookup(self, provider: str, model: str) -> Limits | None:
         """Exact name first, then the most specific glob; provider section, then ``*``."""
         model_l = model.lower()
         for section_name in (_norm_provider(provider), "*"):
@@ -178,14 +178,15 @@ class LimitsCatalogue:
         return None
 
     @staticmethod
-    def _match(entries: Mapping[str, Limits], model_l: str) -> Optional[tuple[str, Limits]]:
+    def _match(entries: Mapping[str, Limits], model_l: str) -> tuple[str, Limits] | None:
         if model_l in entries:
             return model_l, entries[model_l]
-        best: Optional[tuple[str, Limits]] = None
+        best: tuple[str, Limits] | None = None
         for pattern, limits in entries.items():
-            if fnmatch.fnmatchcase(model_l, pattern):
-                if best is None or _specificity(pattern) > _specificity(best[0]):
-                    best = (pattern, limits)
+            if fnmatch.fnmatchcase(model_l, pattern) and (
+                best is None or _specificity(pattern) > _specificity(best[0])
+            ):
+                best = (pattern, limits)
         return best
 
     def __bool__(self) -> bool:
@@ -195,7 +196,7 @@ class LimitsCatalogue:
 def resolve_limits(
     provider: str,
     model: str,
-    catalogue: Optional[LimitsCatalogue],
+    catalogue: LimitsCatalogue | None,
     provider_params: Mapping[str, Any],
 ) -> Limits:
     """
@@ -229,7 +230,7 @@ def resolve_limits(
 
 # --------------------------------------------------------------------- daily reset
 @functools.lru_cache(maxsize=1)
-def _pacific_tz():
+def _pacific_tz() -> tzinfo:
     try:
         from zoneinfo import ZoneInfo
 
@@ -242,7 +243,7 @@ def _pacific_tz():
         return timezone(timedelta(hours=-8), "PST")
 
 
-def seconds_until_daily_reset(mode: str, wall_now: datetime) -> Optional[float]:
+def seconds_until_daily_reset(mode: str, wall_now: datetime) -> float | None:
     """
     Seconds from `wall_now` (timezone-aware) to the provider's next daily reset,
     or None for 'rolling' (no fixed reset instant).
@@ -252,7 +253,7 @@ def seconds_until_daily_reset(mode: str, wall_now: datetime) -> Optional[float]:
     if wall_now.tzinfo is None:
         raise ValueError("wall_now must be timezone-aware")
     if mode == "midnight_utc":
-        now_utc = wall_now.astimezone(timezone.utc)
+        now_utc = wall_now.astimezone(UTC)
         nxt = (now_utc + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         return (nxt - now_utc).total_seconds()
     if mode == "midnight_pt":
@@ -261,5 +262,5 @@ def seconds_until_daily_reset(mode: str, wall_now: datetime) -> Optional[float]:
         nxt_local = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         # Subtract in UTC: aware datetimes sharing a tzinfo subtract as naive wall-clock
         # time, which is an hour off on DST-change days.
-        return (nxt_local.astimezone(timezone.utc) - wall_now.astimezone(timezone.utc)).total_seconds()
+        return (nxt_local.astimezone(UTC) - wall_now.astimezone(UTC)).total_seconds()
     raise ValueError(f"unknown daily_reset mode {mode!r}")

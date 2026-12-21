@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # Keeps the commit-SHA pins in .github/workflows up to date (the version stays in the trailing comment).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # let new releases bake before proposing them
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"

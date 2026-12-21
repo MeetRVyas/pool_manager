@@ -6,12 +6,12 @@ import asyncio
 import random
 from typing import Any
 
-from pool_manager.errors import Kind, classify
 from evals import vtime
 from evals.impls import build
 from evals.metrics import CallResult, summarize
 from evals.provider import CALL, CallCtx, World
 from evals.scenarios import Scenario
+from pool_manager.errors import Kind, classify
 
 
 def outcome_of(exc: BaseException) -> str:

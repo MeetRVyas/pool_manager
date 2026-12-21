@@ -14,8 +14,15 @@ from tests.fakes import make_ep
 def args_for(tmp_path, **overrides):
     env = tmp_path / "test.env"
     env.write_text("GEMINI_API_KEY=offline-one\nGEMINI_API_KEY2=offline-two\n")
-    values = dict(env_file=str(env), calls=8, pattern="burst", rate_per_min=30,
-                  endpoint_rpm=1, allow_large=False, keep_going=False)
+    values = {
+        "env_file": str(env),
+        "calls": 8,
+        "pattern": "burst",
+        "rate_per_min": 30,
+        "endpoint_rpm": 1,
+        "allow_large": False,
+        "keep_going": False,
+    }
     values.update(overrides)
     return argparse.Namespace(**values)
 
@@ -23,6 +30,7 @@ def args_for(tmp_path, **overrides):
 def test_prepare_is_offline_and_does_not_change_application_caps(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("No provider clients during preparation")
+
     monkeypatch.setattr(probe, "get_llm", forbidden)
     manifest, secrets = probe.prepare_probe(args_for(tmp_path))
     assert manifest["configured_rpm"] == 4
@@ -33,8 +41,9 @@ def test_prepare_is_offline_and_does_not_change_application_caps(tmp_path, monke
     assert manifest["stop_on_first_error"]
 
 
-@pytest.mark.parametrize("overrides", [dict(calls=1000), dict(calls=0), dict(endpoint_rpm=13),
-                                       dict(endpoint_rpm=0), dict(rate_per_min=0)])
+@pytest.mark.parametrize(
+    "overrides", [{"calls": 1000}, {"calls": 0}, {"endpoint_rpm": 13}, {"endpoint_rpm": 0}, {"rate_per_min": 0}]
+)
 def test_unsafe_probe_arguments_are_rejected(tmp_path, overrides):
     with pytest.raises(ValueError):
         probe.prepare_probe(args_for(tmp_path, **overrides))
@@ -61,6 +70,7 @@ def test_execute_uses_real_pool_and_records_no_file_io_on_loop_thread(tmp_path, 
     pool = MultiProviderChatLLM(scheduler=LLMScheduler(eps), max_attempts=1)
     monkeypatch.setattr(probe, "get_llm", lambda *args, **kwargs: pool)
     from pathlib import Path
+
     original_open = Path.open
     loop_thread = threading.get_ident()
     writes = []
@@ -77,7 +87,7 @@ def test_execute_uses_real_pool_and_records_no_file_io_on_loop_thread(tmp_path, 
     result = probe.analyze(folder)
     assert result["outcomes"] == {"ok": 8}
     assert result["provider_attempts"] == result["admissions"] == 8
-    assert len(set(a["waiter"] for a in result["admission_sequence"])) == 8
+    assert len({a["waiter"] for a in result["admission_sequence"]}) == 8
     assert result["served_callers_overtaken"] == 0
     assert result["recording"]["valid"]
     assert (folder / "analysis.json").is_file()

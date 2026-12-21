@@ -1,11 +1,16 @@
 """The YAML model-limits catalogue, how limits are resolved, and daily-reset arithmetic."""
-from datetime import datetime, timezone
+
+from datetime import UTC, datetime
 
 import pytest
 import yaml
 
 from pool_manager.limits import (
-    Limits, LimitsCatalogue, parse_limits_entry, resolve_limits, seconds_until_daily_reset,
+    Limits,
+    LimitsCatalogue,
+    parse_limits_entry,
+    resolve_limits,
+    seconds_until_daily_reset,
 )
 
 
@@ -34,8 +39,8 @@ def test_exact_match_beats_globs():
 
 def test_longest_matching_glob_wins():
     c = cat(SAMPLE)
-    assert c.lookup("google", "gemini-2.5-flash-preview-09-2025").rpm == 7   # "gemini-2.5-*" beats "gemini-*"
-    assert c.lookup("google", "gemini-1.5-pro").rpm == 3                       # only "gemini-*"
+    assert c.lookup("google", "gemini-2.5-flash-preview-09-2025").rpm == 7  # "gemini-2.5-*" beats "gemini-*"
+    assert c.lookup("google", "gemini-1.5-pro").rpm == 3  # only "gemini-*"
 
 
 def test_exact_flash_lite_is_not_swallowed_by_flash_entry():
@@ -78,10 +83,16 @@ def test_empty_file_is_an_empty_catalogue():
 @pytest.mark.parametrize(
     "bad",
     [
-        {"rmp": 10},                          # typo must not silently disable the limit
-        {"rpm": 0}, {"rpm": -5}, {"rpm": "10"}, {"rpm": 1.5}, {"rpm": True},
+        {"rmp": 10},  # typo must not silently disable the limit
+        {"rpm": 0},
+        {"rpm": -5},
+        {"rpm": "10"},
+        {"rpm": 1.5},
+        {"rpm": True},
         {"rpm": 10, "daily_reset": "noon"},
-        "not a mapping", 10, [1, 2],
+        "not a mapping",
+        10,
+        [1, 2],
     ],
 )
 def test_bad_entries_are_rejected_loudly(bad):
@@ -104,7 +115,7 @@ def test_null_field_means_unlimited():
 def test_catalogue_overrides_provider_defaults_field_by_field():
     c = cat("google: {m: {rpm: 10}}")
     got = resolve_limits("google", "m", c, {"rpm_limit": 99, "rpd_limit": 50})
-    assert (got.rpm, got.rpd, got.tpm) == (10, 50, None)    # rpm from YAML, rpd filled from provider default
+    assert (got.rpm, got.rpd, got.tpm) == (10, 50, None)  # rpm from YAML, rpd filled from provider default
 
 
 def test_provider_defaults_used_when_model_has_no_catalogue_entry():
@@ -143,7 +154,7 @@ def test_invalid_margin_rejected(bad):
 
 # --------------------------------------------------------------------- daily reset
 def utc(*args):
-    return datetime(*args, tzinfo=timezone.utc)
+    return datetime(*args, tzinfo=UTC)
 
 
 def test_rolling_has_no_reset_instant():

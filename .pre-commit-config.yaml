@@ -1,0 +1,38 @@
+# Install once with `pre-commit install` (or `uv run pre-commit install`).
+# Run on everything with `pre-commit run --all-files`.
+# Hook versions are kept in sync with the dev dependencies in pyproject.toml.
+default_install_hook_types: [pre-commit]
+exclude: ^evals/baselines/
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+      - id: zizmor
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (strict, src/pool_manager)
+        entry: uv run mypy
+        language: system
+        types: [python]
+        pass_filenames: false

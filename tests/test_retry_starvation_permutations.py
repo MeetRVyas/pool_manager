@@ -5,22 +5,22 @@ Permute four endpoint identities across priority ranks. Responses belong to rank
 eligible, exposing starvation without relying on elapsed or virtual time.
 Optional RETRY_STARVATION_RESULTS writes one diagnostic JSON row per pytest case.
 """
+
 import asyncio
-from itertools import permutations
 import json
 import os
+from itertools import permutations
 from pathlib import Path
 
-from google.genai.errors import ServerError
 import httpx
-from langchain_core.messages import AIMessage
 import pytest
+from google.genai.errors import ServerError
+from langchain_core.messages import AIMessage
 
 from pool_manager.benchmark import reset_tracker
 from pool_manager.endpoint_state import CooldownPolicy, EndpointState
 from pool_manager.llm import MultiProviderChatLLM
 from pool_manager.scheduler import LLMScheduler
-
 
 ORDERS = list(permutations("ABCD"))
 
@@ -38,8 +38,13 @@ def test_retry_starvation_all_priority_orders(mode, order, tmp_path):
         None,
     ]
     expected = [f"google:model-{name}:KEY_{name}" for name in order]
-    diagnostic = {"mode": mode, "priority_order": list(order), "expected_sequence": expected,
-                  "attempts": attempts, "passed": False}
+    diagnostic = {
+        "mode": mode,
+        "priority_order": list(order),
+        "expected_sequence": expected,
+        "attempts": attempts,
+        "passed": False,
+    }
 
     class ProviderResponse:
         def __init__(self, endpoint_id, error):
@@ -47,28 +52,41 @@ def test_retry_starvation_all_priority_orders(mode, order, tmp_path):
 
         def invoke(self, messages, **kwargs):
             seen = {a["endpoint"] for a in attempts}
-            eligible_untried = [ep.id for ep in endpoints
-                                if ep.id not in seen and ep.available_in(scheduler.clock()) <= 0]
-            attempts.append({"endpoint": self.endpoint_id,
-                             "eligible_untried": eligible_untried,
-                             "skipped_untried": self.endpoint_id in seen and bool(eligible_untried),
-                             "result": ("503", "connection", "504", "success")[expected.index(self.endpoint_id)]})
+            eligible_untried = [
+                ep.id for ep in endpoints if ep.id not in seen and ep.available_in(scheduler.clock()) <= 0
+            ]
+            attempts.append(
+                {
+                    "endpoint": self.endpoint_id,
+                    "eligible_untried": eligible_untried,
+                    "skipped_untried": self.endpoint_id in seen and bool(eligible_untried),
+                    "result": ("503", "connection", "504", "success")[expected.index(self.endpoint_id)],
+                }
+            )
             if self.error is not None:
                 raise self.error  # Persistent failure, including if the old scheduler revisits it.
-            return AIMessage(content="healthy response", usage_metadata={
-                "input_tokens": 1, "output_tokens": 1, "total_tokens": 2})
+            return AIMessage(
+                content="healthy response", usage_metadata={"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+            )
 
         async def ainvoke(self, messages, **kwargs):
             return self.invoke(messages, **kwargs)
 
     for priority, name in enumerate(order):
         endpoint_id = expected[priority]
-        endpoints.append(EndpointState(
-            id=endpoint_id, provider="google", model=f"model-{name}", priority=priority,
-            client=ProviderResponse(endpoint_id, errors[priority]),
-            rpm_limit=100, rpd_limit=100, tpm_limit=10000,
-            cooldowns=CooldownPolicy(server_error_base=0, server_error_max=0),
-        ))
+        endpoints.append(
+            EndpointState(
+                id=endpoint_id,
+                provider="google",
+                model=f"model-{name}",
+                priority=priority,
+                client=ProviderResponse(endpoint_id, errors[priority]),
+                rpm_limit=100,
+                rpd_limit=100,
+                tpm_limit=10000,
+                cooldowns=CooldownPolicy(server_error_base=0, server_error_max=0),
+            )
+        )
     # Keep storage order fixed: the permutation must affect priority, not list order.
     endpoints.sort(key=lambda ep: ep.id)
     scheduler = LLMScheduler(endpoints, max_wait_seconds=0, strategy="priority")

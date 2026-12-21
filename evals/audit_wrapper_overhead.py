@@ -2,9 +2,9 @@
 import asyncio
 import contextvars
 import json
-from pathlib import Path
 import socket
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx

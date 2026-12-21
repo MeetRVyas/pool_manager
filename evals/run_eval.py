@@ -95,7 +95,9 @@ def main(argv: list[str] | None = None) -> int:
             if done % 10 == 0 or done == len(cells):
                 print(f"  {done}/{len(cells)} cells  ({time.time() - started:.0f}s)", flush=True)
 
-    import langchain_core, langchain_google_genai  # noqa: E401
+    import langchain_core  # noqa: E401
+    import langchain_google_genai
+
     from evals.scenarios import MODELS, N_KEYS, TRUE_RPM
     every = all_scenarios()
     have_scn = [n for n in every if n in runs]

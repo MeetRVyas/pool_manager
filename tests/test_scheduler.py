@@ -1,8 +1,10 @@
 """Selection (all keys used, model priority), bounded waiting, and thread safety."""
+
 import asyncio
 import collections
 import threading
 import time
+from datetime import UTC
 
 import pytest
 
@@ -47,6 +49,7 @@ def test_concurrent_burst_also_spreads_over_all_endpoints():
             async with sched.allocate_endpoint() as ep:
                 await sched._asleep(0.0)
                 return ep.id
+
         return await asyncio.gather(*[one() for _ in range(12)])
 
     assert len(set(run(burst()))) == 6
@@ -54,20 +57,20 @@ def test_concurrent_burst_also_spreads_over_all_endpoints():
 
 # ------------------------------------------------- model priority + pre-stop switch
 def test_switches_to_the_fallback_model_exactly_when_the_primary_hits_its_limit():
-    eps = grid(rpm_limit=2)                                    # 3 keys x 2 rpm = 6 requests/min per model
+    eps = grid(rpm_limit=2)  # 3 keys x 2 rpm = 6 requests/min per model
     sched = make_scheduler(eps)
-    counts = take(sched, 12)                                   # no time passes: one minute window
+    counts = take(sched, 12)  # no time passes: one minute window
     primary = sum(v for k, v in counts.items() if ":flash:" in k)
     fallback = sum(v for k, v in counts.items() if ":lite:" in k)
     assert (primary, fallback) == (6, 6)
-    assert all(v == 2 for v in counts.values())                # nobody was driven past its limit
-    assert [ep.rate_limited for ep in eps] == [0] * 6          # ...and no 429 was ever needed
+    assert all(v == 2 for v in counts.values())  # nobody was driven past its limit
+    assert [ep.rate_limited for ep in eps] == [0] * 6  # ...and no 429 was ever needed
 
 
 def test_primary_model_is_preferred_again_once_its_window_reopens():
     ft = FakeTime()
     sched = make_scheduler(grid(rpm_limit=1), ft)
-    take(sched, 6)                                             # everything used once
+    take(sched, 6)  # everything used once
     ft.t += 61
     counts = take(sched, 3)
     assert set(counts) == {f"google:flash:{k}" for k in KEYS}
@@ -75,13 +78,18 @@ def test_primary_model_is_preferred_again_once_its_window_reopens():
 
 @pytest.mark.parametrize("rpm,rpd", [(4, 18), (12, 490)])
 def test_daily_capped_endpoint_is_reconsidered_at_pacific_midnight(rpm, rpd):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     ft = FakeTime(start=0.0)
-    start = datetime(2026, 10, 26, 12, tzinfo=timezone.utc)
-    reset = (datetime(2026, 10, 27, 7, tzinfo=timezone.utc) - start).total_seconds()
-    ep = make_ep("google:model:KEY", rpm_limit=rpm, rpd_limit=rpd,
-                 daily_reset="midnight_pt", wall_clock=lambda: start + timedelta(seconds=ft.t))
+    start = datetime(2026, 10, 26, 12, tzinfo=UTC)
+    reset = (datetime(2026, 10, 27, 7, tzinfo=UTC) - start).total_seconds()
+    ep = make_ep(
+        "google:model:KEY",
+        rpm_limit=rpm,
+        rpd_limit=rpd,
+        daily_reset="midnight_pt",
+        wall_clock=lambda: start + timedelta(seconds=ft.t),
+    )
     sched = make_scheduler([ep], ft, max_wait_seconds=61)
 
     # Fill the daily allowance through the scheduler, including its minute waits.
@@ -102,13 +110,12 @@ def test_daily_capped_endpoint_is_reconsidered_at_pacific_midnight(rpm, rpd):
 
 
 def test_provider_daily_429_is_not_retried_until_pacific_reset_plus_pad():
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     ft = FakeTime(start=0.0)
-    start = datetime(2026, 10, 26, 12, tzinfo=timezone.utc)
+    start = datetime(2026, 10, 26, 12, tzinfo=UTC)
     reset = 19 * 3600.0  # midnight PDT on Oct 27 is 07:00 UTC
-    ep = make_ep("google:model:KEY", daily_reset="midnight_pt",
-                 wall_clock=lambda: start + timedelta(seconds=ft.t))
+    ep = make_ep("google:model:KEY", daily_reset="midnight_pt", wall_clock=lambda: start + timedelta(seconds=ft.t))
     sched = make_scheduler([ep], ft)
     assert ep.mark_rate_limited(ft.t, retry_after=30, quota_exhausted=True) == reset + 1
     ft.t = reset
@@ -148,12 +155,12 @@ def test_waits_exactly_until_the_earliest_endpoint_frees_up_when_that_fits_the_b
     ft = FakeTime()
     eps = grid(models=("flash",), rpm_limit=1)
     sched = make_scheduler(eps, ft, max_wait_seconds=60)
-    take(sched, 3)                                             # all three keys spent at t0
+    take(sched, 3)  # all three keys spent at t0
     ft.sleeps.clear()
     ep, waited = sched.acquire_sync()
     assert ep is not None
     assert waited == pytest.approx(60.0, abs=0.01)
-    assert ft.total_slept == pytest.approx(60.0, abs=0.01)     # slept until it was free, not a fixed poll
+    assert ft.total_slept == pytest.approx(60.0, abs=0.01)  # slept until it was free, not a fixed poll
 
 
 def test_fails_fast_when_every_endpoint_is_out_of_daily_quota():
@@ -161,11 +168,11 @@ def test_fails_fast_when_every_endpoint_is_out_of_daily_quota():
     ft = FakeTime()
     eps = grid()
     for ep in eps:
-        ep.mark_rate_limited(ft.now(), quota_exhausted=True)   # cooldown 3600 s
+        ep.mark_rate_limited(ft.now(), quota_exhausted=True)  # cooldown 3600 s
     sched = make_scheduler(eps, ft, max_wait_seconds=60)
     with pytest.raises(AllEndpointsExhausted) as err:
         sched.acquire_sync()
-    assert ft.total_slept == 0.0                               # no waiting at all
+    assert ft.total_slept == 0.0  # no waiting at all
     assert err.value.retry_after == pytest.approx(3600.0)
     assert "free in" in str(err.value)
 
@@ -174,7 +181,7 @@ def test_fails_fast_when_the_wait_would_overshoot_the_budget():
     ft = FakeTime()
     eps = grid(models=("flash",))
     for ep in eps:
-        ep.mark_rate_limited(ft.now(), retry_after=89)         # free in 90 s, budget is 60 s
+        ep.mark_rate_limited(ft.now(), retry_after=89)  # free in 90 s, budget is 60 s
     with pytest.raises(AllEndpointsExhausted):
         make_scheduler(eps, ft, max_wait_seconds=60).acquire_sync()
     assert ft.total_slept == 0.0
@@ -215,7 +222,7 @@ def test_invalid_strategy_rejected():
 def test_threads_can_never_push_an_endpoint_past_its_limit():
     eps = [make_ep(f"google:m:KEY_{i}", rpm_limit=100) for i in range(2)]
     sched = make_scheduler(eps)
-    sched.clock = time.monotonic                                # real clock: this test races real threads
+    sched.clock = time.monotonic  # real clock: this test races real threads
     granted = []
 
     def worker():
@@ -227,8 +234,9 @@ def test_threads_can_never_push_an_endpoint_past_its_limit():
             except AllEndpointsExhausted:
                 pass
 
-    threads = [threading.Thread(target=worker) for _ in range(16)]   # 400 attempts for 200 slots
-    [t.start() for t in threads]; [t.join() for t in threads]
+    threads = [threading.Thread(target=worker) for _ in range(16)]  # 400 attempts for 200 slots
+    [t.start() for t in threads]
+    [t.join() for t in threads]
     assert len(granted) == 200
     assert [ep.calls for ep in eps] == [100, 100]
 

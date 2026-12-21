@@ -4,14 +4,14 @@ Use offline regressions to verify scheduling and failover, simulations to explor
 
 ## Offline tests
 
-From the repository root after installing `requirements.txt`:
+From the repository root, after creating the development environment (`uv sync`, or `pip install -e . --group dev`; see [CONTRIBUTING.md](../CONTRIBUTING.md)):
 
 ```powershell
 python -m pytest -q
 python -m pytest -q tests/test_retry_starvation_permutations.py tests/test_scheduler_wakeup.py
 ```
 
-Tests use provider doubles and do not require real API calls. The latest full suite passed 360 tests.
+Tests use provider doubles and do not require real API calls.
 
 ## Simulated load
 

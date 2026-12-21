@@ -12,9 +12,10 @@ import itertools
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable, Deque, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 from pool_manager.limits import seconds_until_daily_reset
 
@@ -31,11 +32,11 @@ _USE_SEQ = itertools.count()
 class _SlidingWindow:
     """Weighted events inside the last `span` seconds (requests: weight 1, tokens: weight n)."""
 
-    __slots__ = ("span", "_events", "_total")
+    __slots__ = ("_events", "_total", "span")
 
     def __init__(self, span: float) -> None:
         self.span = span
-        self._events: Deque[tuple[float, int]] = deque()
+        self._events: deque[tuple[float, int]] = deque()
         self._total = 0
 
     def _expire(self, now: float) -> None:
@@ -72,18 +73,18 @@ class _SlidingWindow:
 class CooldownPolicy:
     """How long an endpoint sits out after each kind of failure (seconds)."""
 
-    rate_limit_default: float = 60.0   # 429 with no Retry-After: one full per-minute window
+    rate_limit_default: float = 60.0  # 429 with no Retry-After: one full per-minute window
     rate_limit_min: float = 1.0
     rate_limit_max: float = 3600.0
-    retry_after_pad: float = 1.0       # added to a server-provided Retry-After
-    quota_default: float = 3600.0      # daily quota hit and no calendar reset known: probe hourly
-    server_error_base: float = 5.0     # doubles per consecutive failure ...
-    server_error_max: float = 120.0    # ... up to this
-    quarantine: float = 3600.0         # 401/403/404/invalid key: retry in an hour, in case it was fixed
+    retry_after_pad: float = 1.0  # added to a server-provided Retry-After
+    quota_default: float = 3600.0  # daily quota hit and no calendar reset known: probe hourly
+    server_error_base: float = 5.0  # doubles per consecutive failure ...
+    server_error_max: float = 120.0  # ... up to this
+    quarantine: float = 3600.0  # 401/403/404/invalid key: retry in an hour, in case it was fixed
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 @dataclass(eq=False)  # identity semantics: hashable, and the lock is never compared
@@ -94,22 +95,22 @@ class EndpointState:
     client: Any  # a LangChain chat model in production, any stub in tests
 
     # Limits for THIS key. None = no proactive limit on that dimension.
-    rpm_limit: Optional[int] = None
-    rpd_limit: Optional[int] = None
-    tpm_limit: Optional[int] = None
-    daily_reset: str = "rolling"          # rolling | midnight_pt | midnight_utc
+    rpm_limit: int | None = None
+    rpd_limit: int | None = None
+    tpm_limit: int | None = None
+    daily_reset: str = "rolling"  # rolling | midnight_pt | midnight_utc
     limits_source: str = "none (reactive handling only)"
 
-    priority: int = 0                      # lower = preferred (position in llm_config)
+    priority: int = 0  # lower = preferred (position in llm_config)
     cooldowns: CooldownPolicy = field(default_factory=CooldownPolicy)
     wall_clock: Callable[[], datetime] = field(default=_utcnow, repr=False)
 
     # ---- runtime state
     inflight: int = 0
-    use_seq: int = -1                      # ticket of the last reservation (LRU balancing across keys)
+    use_seq: int = -1  # ticket of the last reservation (LRU balancing across keys)
     cooldown_until: float = 0.0
     consecutive_failures: int = 0
-    cooldown_kind: str = ""                # why we are (or last were) cooling down
+    cooldown_kind: str = ""  # why we are (or last were) cooling down
 
     # ---- counters for stats()/usage_report()
     calls: int = 0
@@ -125,9 +126,9 @@ class EndpointState:
     def __post_init__(self) -> None:
         self._minute = _SlidingWindow(MINUTE)
         self._tokens = _SlidingWindow(MINUTE)
-        self._daily_rolling = _SlidingWindow(DAY)   # used when daily_reset == "rolling"
-        self._daily_count = 0                       # used for calendar resets
-        self._daily_reset_at: Optional[float] = None
+        self._daily_rolling = _SlidingWindow(DAY)  # used when daily_reset == "rolling"
+        self._daily_count = 0  # used for calendar resets
+        self._daily_reset_at: float | None = None
 
     # ------------------------------------------------------------ daily window
     def _roll_calendar_day(self, now: float) -> None:
@@ -155,7 +156,7 @@ class EndpointState:
             return 0.0
         return max(0.0, (self._daily_reset_at or now) - now)
 
-    def _seconds_to_calendar_reset(self, now: float) -> Optional[float]:
+    def _seconds_to_calendar_reset(self, now: float) -> float | None:
         if self.daily_reset == "rolling":
             return None
         self._roll_calendar_day(now)
@@ -201,7 +202,7 @@ class EndpointState:
             self.inflight = max(0, self.inflight - 1)
 
     # --------------------------------------------------------------- outcomes
-    def mark_success(self, now: float, tokens: Optional[int] = None) -> None:
+    def mark_success(self, now: float, tokens: int | None = None) -> None:
         with self._lock:
             self.successes += 1
             self.consecutive_failures = 0
@@ -217,8 +218,8 @@ class EndpointState:
 
     def mark_rate_limited(
         self,
-        now: Optional[float] = None,
-        retry_after: Optional[float] = None,
+        now: float | None = None,
+        retry_after: float | None = None,
         *,
         quota_exhausted: bool = False,
         detail: str = "",
@@ -236,16 +237,11 @@ class EndpointState:
                     secs = max(retry_after or 0.0, cp.quota_default)
                 return self._cool(now, secs, "quota", detail)
             self.rate_limited += 1
-            if retry_after is not None:
-                secs = retry_after + cp.retry_after_pad
-            else:
-                secs = cp.rate_limit_default
+            secs = retry_after + cp.retry_after_pad if retry_after is not None else cp.rate_limit_default
             secs = min(max(secs, cp.rate_limit_min), cp.rate_limit_max)
             return self._cool(now, secs, "rate_limit", detail)
 
-    def mark_server_error(
-        self, now: float, retry_after: Optional[float] = None, *, detail: str = ""
-    ) -> float:
+    def mark_server_error(self, now: float, retry_after: float | None = None, *, detail: str = "") -> float:
         """5xx / timeout / network failure: exponential backoff, reset by the next success."""
         cp = self.cooldowns
         with self._lock:
@@ -263,7 +259,7 @@ class EndpointState:
             return self._cool(now, self.cooldowns.quarantine, "dead", detail)
 
     # -------------------------------------------------------------- reporting
-    def snapshot(self, now: float) -> dict:
+    def snapshot(self, now: float) -> dict[str, Any]:
         with self._lock:
             return {
                 "id": self.id,
